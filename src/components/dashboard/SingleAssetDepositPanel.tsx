@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react'
-import { StellarWalletsKit } from '@creit.tech/stellar-wallets-kit'
 import { useSingleAssetSides } from '../../hooks/useSingleAssetSides'
 import { positionAmountFromPlan } from '../../lib/singleAsset'
 import {
@@ -7,14 +6,11 @@ import {
   submitSingleAssetDeposit,
   type SingleAssetBuild,
 } from '../../services/singleAssetDeposit'
-import type { FreighterSignFn } from '../../services/terminal8Api'
+import { signWithConnectedWallet } from '../../services/walletSigner'
 import type { DeFiPool, LocalPosition } from '../../types/stellar'
 import { TransactionReceipt } from './TransactionReceipt'
 
 const SLIPPAGE_OPTIONS = [50, 100, 200] as const
-
-const sign: FreighterSignFn = (xdr, opts) =>
-  StellarWalletsKit.signTransaction(xdr, { networkPassphrase: opts.networkPassphrase, address: opts.accountToSign })
 
 const fmt = (n: number, max = 4) => n.toLocaleString(undefined, { maximumFractionDigits: max })
 const errMsg = (e: unknown): string => {
@@ -49,7 +45,6 @@ export function SingleAssetDepositPanel({ pool, publicKey, networkUrl, canSign, 
   const [message, setMessage] = useState<string | null>(null)
   const [txHash, setTxHash] = useState<string | null>(null)
 
-  // Until the user picks a side, default to the one the wallet holds most of.
   const source = useMemo(() => {
     if (sourceKey) return sides.find((s) => s.key === sourceKey) ?? null
     const best = sides.slice().sort((a, b) => b.usable - a.usable)[0]
@@ -58,7 +53,6 @@ export function SingleAssetDepositPanel({ pool, publicKey, networkUrl, canSign, 
   const amountNum = Number(amount)
   const validAmount = Number.isFinite(amountNum) && amountNum > 0 && (!source || amountNum <= source.usable)
 
-  // Any edit invalidates the prepared transaction (it was built for the old numbers).
   const resetPlan = () => {
     setBuilt(null)
     setMessage(null)
@@ -71,7 +65,14 @@ export function SingleAssetDepositPanel({ pool, publicKey, networkUrl, canSign, 
     resetPlan()
     try {
       const sourceAsset = sides.filter((s) => s.code === source.code).length > 1 ? source.key : source.code
-      setBuilt(await previewSingleAssetDeposit(publicKey, sign, { poolId: pool.id, sourceAsset, amount: amountNum, slippageBps }))
+      setBuilt(
+        await previewSingleAssetDeposit(publicKey, signWithConnectedWallet, {
+          poolId: pool.id,
+          sourceAsset,
+          amount: amountNum,
+          slippageBps,
+        }),
+      )
     } catch (e) {
       setMessage(errMsg(e))
     } finally {
@@ -84,14 +85,14 @@ export function SingleAssetDepositPanel({ pool, publicKey, networkUrl, canSign, 
     setBusy('sign')
     setMessage(null)
     try {
-      const { hash } = await submitSingleAssetDeposit(publicKey, sign, built, pool.id)
+      const { hash } = await submitSingleAssetDeposit(publicKey, signWithConnectedWallet, built, pool.id)
       setTxHash(hash)
       const planAmount = positionAmountFromPlan(built.plan, pool.asset)
       onPositionAdded({
         amount: planAmount > 0 ? planAmount : amountNum,
         asset: pool.asset || 'XLM',
         hash,
-        protocol: pool.protocol || 'Soroswap AMM',
+        protocol: pool.protocol || 'Stellar Classic',
         status: 'SUCCESS',
         timestamp: new Date().toLocaleTimeString(),
         openedAt: Date.now(),
@@ -127,7 +128,7 @@ export function SingleAssetDepositPanel({ pool, publicKey, networkUrl, canSign, 
         {sides.map((s) => (
           <button
             className={`rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
-              s.key === source?.key ? 'border-[#F2C12E] bg-[#F2C12E]/10' : 'border-white/[0.08] bg-[#161622] hover:border-white/20'
+              s.key === source?.key ? 'border-[#F2C12E] bg-[#F2C12E]/10' : 'border-white/[0.08] bg-[#101722] hover:border-white/20'
             }`}
             disabled={s.usable <= 0 || busy !== null}
             key={s.key}
@@ -144,7 +145,7 @@ export function SingleAssetDepositPanel({ pool, publicKey, networkUrl, canSign, 
         {loading && sides.length === 0 && <p className="col-span-2 text-xs text-[#9CA3AF]">Loading balances…</p>}
       </div>
 
-      <div className="rounded-2xl border border-white/[0.08] bg-[#161622] p-4">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#101722] p-4">
         <div className="flex items-center justify-between gap-4">
           <span className="font-bold text-white">{source?.code ?? 'Amount'}</span>
           <input
@@ -216,9 +217,7 @@ export function SingleAssetDepositPanel({ pool, publicKey, networkUrl, canSign, 
 
       {message && <p className="break-words rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">{message}</p>}
 
-      {txHash && (
-        <TransactionReceipt hash={txHash} />
-      )}
+      {txHash && <TransactionReceipt hash={txHash} />}
 
       {!plan ? (
         <button

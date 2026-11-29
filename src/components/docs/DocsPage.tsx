@@ -4,7 +4,7 @@ import {
   Check,
   ExternalLink,
   Layers3,
-  ShieldCheck,
+  Lock,
   WalletCards,
   Workflow,
   type LucideIcon,
@@ -174,19 +174,18 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
             information needed to compare opportunities without hiding the asset pair or protocol behind a single score.
           </p>
           <div className="mt-6 grid gap-px overflow-hidden rounded-lg border border-white/[0.07] bg-white/[0.07] sm:grid-cols-2">
-            <InfoBlock title="Vault discovery">
-              APY, total deposits, vault profile and trust score are displayed together. Soroswap and Blend
-              integrations are represented by the services used by the application.
+            <InfoBlock title="Multi-protocol discovery">
+              Live pools across Stellar Classic, Aquarius, and Soroswap with server-side filtering by protocol, asset, TVL, APY, and health score plus min-to-max and max-to-min sorting.
+            </InfoBlock>
+            <InfoBlock title="Risk profile & recommendations">
+              Complete the 4-question assessment to generate a server-scored risk level (LOW, MEDIUM, HIGH), tighten preferences anytime, and jump straight into matched Classic pools.
             </InfoBlock>
             <InfoBlock title="My Positions">
               Active positions show API-reported supplied value, APY and earned interest. Manage opens the
               deposit and withdrawal controls for that vault.
             </InfoBlock>
-            <InfoBlock title="Position persistence">
-              Confirmed positions are stored per wallet in the browser and synchronized with the portfolio API when that flow is available.
-            </InfoBlock>
             <InfoBlock title="On-chain recovery">
-              Terminal8 can inspect LP balances and restore positions that exist on-chain but are missing from the current browser session.
+              Terminal8 inspects LP balances and restores positions that exist on-chain alongside real-time portfolio sync.
             </InfoBlock>
           </div>
         </section>
@@ -201,6 +200,15 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
             the connected wallet signs it, and the signed envelope is submitted to Stellar.
           </p>
           <div className="mt-7 space-y-3">
+            <FlowRow endpoint="GET /api/v1/pools" title="Pool discovery">
+              Queries live Classic, Aquarius, and Soroswap pools with SQL filtering, sorting (asc/desc), and pagination.
+            </FlowRow>
+            <FlowRow endpoint="GET /api/v1/pools/sources/status" title="Source monitoring">
+              Reports live per-protocol synchronization health, timestamps, and synced pool counts.
+            </FlowRow>
+            <FlowRow endpoint="PUT /api/v1/risk-profile/me" title="Risk assessment">
+              Scores questionnaire answers server-side and stores the user&apos;s risk profile, with preference tightening via PATCH /me/preferences and recommendations via GET /me/recommendations.
+            </FlowRow>
             <FlowRow endpoint="POST /api/v1/transactions/build" title="Both assets">
               Builds deposit and withdrawal transactions when the wallet supplies the pool assets directly.
             </FlowRow>
@@ -208,11 +216,11 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
               Builds the atomic plan used to prepare the required pair from one selected asset and deposit it.
             </FlowRow>
             <FlowRow endpoint="POST /api/v1/portfolio/sync" title="Portfolio sync">
-              Runs after submission so the confirmed position can be reflected in the portfolio experience.
+              Validates the confirmed on-chain transaction hash and synchronizes the position in the portfolio view.
             </FlowRow>
           </div>
           <div className="mt-5 flex gap-3 rounded-lg border border-[#35D49A]/20 bg-[#35D49A]/[0.05] p-4">
-            <ShieldCheck className="mt-0.5 size-5 shrink-0 text-[#35D49A]" aria-hidden="true" />
+            <Lock className="mt-0.5 size-4 shrink-0 text-[#35D49A]" aria-hidden="true" />
             <p className="text-[13px] leading-6 text-[#A9B7C8]">
               Transaction details should always be checked in the wallet before approval. Terminal8 does not receive or store private keys.
             </p>
@@ -246,8 +254,8 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
           </p>
           <div className="mt-7 overflow-hidden rounded-lg border border-white/[0.07]">
             <TechRow area="Application" detail="React 19.2, TypeScript 6, Vite 8 and Tailwind CSS 4" />
-            <TechRow area="Stellar" detail="Stellar SDK 15.1, Stellar Wallets Kit 2.5 and Freighter API 6" />
-            <TechRow area="DeFi" detail="Blend SDK 3.2 and Soroswap transaction services" />
+            <TechRow area="Stellar" detail="Stellar SDK 15.1 and Stellar Wallets Kit 2.5 (Freighter, xBull, LOBSTR, Albedo)" />
+            <TechRow area="Protocols" detail="Stellar Classic AMM, Aquarius AMM, and Soroswap AMM live discovery" />
             <TechRow area="Interface" detail="Lucide React icons and responsive React components" />
             <TechRow area="Quality" detail="Vitest 4, Testing Library, jsdom and ESLint 10" />
           </div>
@@ -314,8 +322,8 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
             <p className="font-medium text-[#F0F0F0]">Explore Terminal8 on Stellar Testnet</p>
             <p className="mt-1 text-sm text-[#8D9BAD]">Connect a wallet, compare pools and review each transaction before signing.</p>
           </div>
-          <button className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-[#F2C12E] px-4 text-sm font-semibold text-[#0D0D12] transition hover:bg-[#FDE047]" onClick={onOpenDashboard} type="button">
-            Open dashboard <ArrowRight className="size-4" aria-hidden="true" />
+          <button className="inline-flex h-10 items-center justify-center rounded-md bg-[#F2C12E] px-4 text-sm font-semibold text-[#0D0D12] transition hover:bg-[#FDE047]" onClick={onOpenDashboard} type="button">
+            Open dashboard
           </button>
         </div>
       </main>

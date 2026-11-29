@@ -31,7 +31,9 @@ export function AlertForm({ alert, positions, emailEnabled, onSaved, onDirty, on
   const key = `${draft.poolId}:${draft.metric}:${draft.quoteSide}`
   const change = (values: Partial<CreateAlertInput>) => { setDraft(d => ({ ...d, ...values })); onDirty(true) }
   const poolOptions = useMemo(() => {
-    const available = pools.status === 'success' ? pools.pools.filter(p => p.category === 'AMM LP') : []
+    const available = pools.status === 'success'
+      ? pools.pools.filter((p) => p.category === 'AMM LP' && (p.protocolKey ?? 'classic') === 'classic')
+      : []
     const ids = [...new Set([...positions.map(p => p.poolId), ...available.map(p => p.id), ...(alert ? [alert.poolId] : [])])].filter(isValidPoolId)
     return ids.map(id => {
       const pool = available.find(p => p.id === id)

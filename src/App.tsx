@@ -1,23 +1,31 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { DefiOperations } from './components/dashboard/DefiOperations'
 import { Header } from './components/dashboard/Header'
 import { RiskQuiz } from './components/dashboard/RiskQuiz'
-import { ApiTesterView } from './components/dashboard/ApiTesterView'
 import { NotificationsPanel } from './components/dashboard/NotificationsPanel'
 import type { AlertNotification } from './services/alertsApi'
-import { DocsPage } from './components/docs/DocsPage'
-import { LandingPage } from './components/landing/LandingPage'
 import { BottomTerminal, CommandPalette } from './components/terminal/CommandPalette'
 import type { CommandContext, TerminalLine } from './components/terminal/commandRegistry'
 import { WalletProvider } from './context/WalletContext'
 import { useWallet } from './context/useWallet'
 import { useWalletBalances } from './hooks/useWalletBalances'
 import { useAlertNotifications } from './hooks/useAlertNotifications'
-import { usePools } from './hooks/usePools'
+import { useRiskProfile } from './hooks/useRiskProfile'
 import { buildAppPath, getRouteMetadata, parseAppRoute, type AppPage, type AppRoute } from './lib/appRoutes'
 import { addPosition, mergePositionsByPool } from './lib/positions'
 import { recoverLpPositions } from './services/positionRecovery'
-import type { LocalPosition, RiskProfile, WalletBalance } from './types/stellar'
+import { riskLevelToProfile } from './services/riskProfileApi'
+import type { DeFiPool, LocalPosition, WalletBalance } from './types/stellar'
+
+const LandingPage = lazy(() =>
+  import('./components/landing/LandingPage').then((m) => ({ default: m.LandingPage })),
+)
+const DocsPage = lazy(() =>
+  import('./components/docs/DocsPage').then((m) => ({ default: m.DocsPage })),
+)
+const ApiTesterView = lazy(() =>
+  import('./components/dashboard/ApiTesterView').then((m) => ({ default: m.ApiTesterView })),
+)
 
 export type { AppPage } from './lib/appRoutes'
 
@@ -57,8 +65,16 @@ function savePositionsToStorage(positions: LocalPosition[], pubKey?: string | nu
   }
 }
 
+function PageFallback() {
+  return (
+    <div className="flex min-h-[50vh] items-center justify-center bg-[#080B10] text-sm text-[#98A6B7]">
+      Loading Terminal8...
+    </div>
+  )
+}
+
 function AppInner() {
-  const { networkPassphrase, networkUrl, publicKey, status } = useWallet()
+  const { connect, networkPassphrase, networkUrl, publicKey, status } = useWallet()
   const { balances, refreshBalances } = useWalletBalances()
 
   const [route, setRoute] = useState<AppRoute>(() => parseAppRoute(window.location.pathname))
@@ -109,6 +125,7 @@ function AppInner() {
   }, [route])
 
   const activePage = route.page
+  const connected = status === 'CONNECTED' && Boolean(publicKey)
   const [notificationPanel, setNotificationPanel] = useState<{ scope: string; notification?: AlertNotification } | null>(null)
   const notificationScope = `${status}:${publicKey}:${networkPassphrase}`
   const openNotifications = useCallback((notification?: AlertNotification) => {
@@ -116,18 +133,23 @@ function AppInner() {
     if (route.page === 'landing') setActivePage('home')
   }, [notificationScope, route.page, setActivePage])
   const alertsModel = useAlertNotifications(
-    status === 'CONNECTED' ? publicKey : null,
+    connected ? publicKey : null,
     openNotifications,
     networkPassphrase ?? '',
   )
+  const riskProfileModel = useRiskProfile(connected ? publicKey : null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [terminalLines, setTerminalLines] = useState<TerminalLine[]>(initialLines)
-  const [riskProfile, setRiskProfile] = useState<RiskProfile | null>('Moderate')
+  const [terminalPools, setTerminalPools] = useState<DeFiPool[]>([])
   const [showQuiz, setShowQuiz] = useState(false)
   const [localPositions, setLocalPositions] = useState<LocalPosition[]>(() =>
     loadPositionsFromStorage(publicKey),
   )
+
+  const riskProfile = riskProfileModel.completedProfile
+    ? riskLevelToProfile(riskProfileModel.completedProfile.effectiveLevel)
+    : null
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -136,7 +158,7 @@ function AppInner() {
   }, [publicKey])
 
   useEffect(() => {
-    if (status !== 'CONNECTED' || !publicKey || !networkUrl) return
+    if (!connected || !publicKey || !networkUrl) return
     const controller = new AbortController()
     const known = new Set(loadPositionsFromStorage(publicKey).map((p) => p.poolId))
 
@@ -157,7 +179,7 @@ function AppInner() {
       })
 
     return () => controller.abort()
-  }, [status, publicKey, networkUrl])
+  }, [connected, publicKey, networkUrl])
 
   useEffect(() => {
     let lastCtrlKTime = 0
@@ -218,11 +240,6 @@ function AppInner() {
 
   const xlmBalance = getBestTokenBalance(balances, 'XLM')
   const usdcBalance = getBestTokenBalance(balances, 'USDC')
-  const terminalPoolsState = usePools(publicKey)
-  const terminalPools = useMemo(
-    () => terminalPoolsState.status === 'success' ? terminalPoolsState.pools : [],
-    [terminalPoolsState],
-  )
 
   const commandContext = useMemo<CommandContext>(
     () => ({
@@ -246,10 +263,12 @@ function AppInner() {
 
   if (activePage === 'landing') {
     return (
-      <LandingPage
-        onLaunch={handleLaunchApp}
-        onOpenDocs={() => setActivePage('docs')}
-      />
+      <Suspense fallback={<PageFallback />}>
+        <LandingPage
+          onLaunch={handleLaunchApp}
+          onOpenDocs={() => setActivePage('docs')}
+        />
+      </Suspense>
     )
   }
 
@@ -262,6 +281,8 @@ function AppInner() {
         unreadAlerts={alertsModel.unreadCount}
         notificationsOpen={notificationPanel?.scope === notificationScope}
         onOpenNotifications={() => openNotifications()}
+        riskLevel={riskProfileModel.completedProfile?.effectiveLevel ?? null}
+        onOpenRiskAssessment={() => setShowQuiz(true)}
       />
 
       <main
@@ -277,11 +298,13 @@ function AppInner() {
           <div className="space-y-6">
             <DefiOperations
               balances={balances}
+              onCatalogPoolsChange={setTerminalPools}
               onPositionAdded={handlePositionAdded}
               onRetakeQuiz={() => setShowQuiz(true)}
               onWithdrawn={handleWithdrawn}
               positions={localPositions}
               riskProfile={riskProfile}
+              riskProfileModel={riskProfileModel}
               routeDetailTab={route.detailTab ?? 'overview'}
               routePoolId={route.poolId ?? null}
               onDetailRouteChange={(poolId, detailTab) => {
@@ -292,9 +315,13 @@ function AppInner() {
             />
           </div>
         ) : activePage === 'tester' ? (
-          <ApiTesterView />
+          <Suspense fallback={<PageFallback />}>
+            <ApiTesterView />
+          </Suspense>
         ) : (
-          <DocsPage onOpenDashboard={() => setActivePage('home')} />
+          <Suspense fallback={<PageFallback />}>
+            <DocsPage onOpenDashboard={() => setActivePage('home')} />
+          </Suspense>
         )}
       </main>
 
@@ -303,8 +330,10 @@ function AppInner() {
       )}
       {showQuiz && (
         <RiskQuiz
-          onComplete={(profile) => { setRiskProfile(profile); setShowQuiz(false) }}
-          onSkip={() => { setRiskProfile('Moderate'); setShowQuiz(false) }}
+          connected={connected}
+          model={riskProfileModel}
+          onClose={() => setShowQuiz(false)}
+          onConnectWallet={() => void connect()}
         />
       )}
 

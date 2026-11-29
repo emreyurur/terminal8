@@ -1,21 +1,45 @@
 import { useState } from 'react'
+import { useWallet } from '../../context/useWallet'
 import {
+  assertTestnetPassphrase,
   buildTransactionFromApi,
   clearStoredJwtToken,
+  fetchPoolsCatalog,
+  fetchPoolSourcesStatus,
   getPortfolioFromApi,
   getStoredJwtToken,
   loginWithFreighterFlow,
+  signToString,
   submitToHorizon,
   syncPortfolioToApi,
   type BuildTransactionResponse,
+  type PoolProtocolFilter,
+  type PoolSortField,
+  type SortOrder,
 } from '../../services/terminal8Api'
-
+import {
+  fetchMyRiskProfile,
+  fetchRiskQuestionnaire,
+  fetchRiskRecommendations,
+} from '../../services/riskProfileApi'
+import { signWithConnectedWallet } from '../../services/walletSigner'
 
 export function ApiTesterView() {
-  const [jwtToken, setJwtToken] = useState<string | null>(() => getStoredJwtToken())
-  const [userPublicKey, setUserPublicKey] = useState<string | null>(null)
-  const [authStatus, setAuthStatus] = useState<string>('Not connected')
+  const { connect, publicKey: walletPublicKey, status: walletStatus } = useWallet()
+  const [jwtToken, setJwtToken] = useState<string | null>(() => getStoredJwtToken(walletPublicKey))
+  const [revealToken, setRevealToken] = useState(false)
+  const [authStatus, setAuthStatus] = useState<string>('Not authenticated')
   const [authError, setAuthError] = useState<boolean>(false)
+
+  // Discovery & Risk Profile tester state
+  const [catalogProtocol, setCatalogProtocol] = useState<'' | PoolProtocolFilter>('')
+  const [catalogSortBy, setCatalogSortBy] = useState<PoolSortField>('tvlUsd')
+  const [catalogSortOrder, setCatalogSortOrder] = useState<SortOrder>('desc')
+  const [catalogResult, setCatalogResult] = useState<string>('Click an endpoint button to inspect live responses...')
+  const [catalogLoading, setCatalogLoading] = useState(false)
+
+  const [riskResult, setRiskResult] = useState<string>('Click an endpoint button to inspect live risk-profile responses...')
+  const [riskLoading, setRiskLoading] = useState(false)
 
   // Portfolio state
   const [portfolioLoading, setPortfolioLoading] = useState(false)
@@ -41,23 +65,17 @@ export function ApiTesterView() {
 
   const handleLogin = async () => {
     setAuthError(false)
-    setAuthStatus('Checking Freighter extension...')
     try {
-      if (!window.freighterApi || !window.freighterApi.getPublicKey || !window.freighterApi.signTransaction) {
-        throw new Error('Freighter extension not found! Please install or unlock Freighter.')
+      if (walletStatus !== 'CONNECTED' || !walletPublicKey) {
+        setAuthStatus('Connect your wallet first...')
+        await connect()
+        return
       }
-      setAuthStatus('Requesting public key...')
-      const pubKey = await window.freighterApi.getPublicKey()
-      setUserPublicKey(pubKey)
 
-      setAuthStatus('Requesting challenge from backend...')
-      const token = await loginWithFreighterFlow(pubKey, async (xdr, opts) => {
-        setAuthStatus('Please sign auth challenge in Freighter...')
-        return window.freighterApi!.signTransaction!(xdr, { networkPassphrase: opts.networkPassphrase })
-      })
-
+      setAuthStatus('Requesting auth challenge from backend...')
+      const token = await loginWithFreighterFlow(walletPublicKey, signWithConnectedWallet)
       setJwtToken(token)
-      setAuthStatus(`Connected successfully: ${pubKey}`)
+      setAuthStatus(`Authenticated: ${walletPublicKey}`)
     } catch (err) {
       setAuthError(true)
       setAuthStatus(`Error: ${err instanceof Error ? err.message : String(err)}`)
@@ -67,17 +85,63 @@ export function ApiTesterView() {
   const handleLogout = () => {
     clearStoredJwtToken()
     setJwtToken(null)
-    setUserPublicKey(null)
-    setAuthStatus('Not connected')
+    setRevealToken(false)
+    setAuthStatus('Signed out')
+  }
+
+  const handleTestPoolsCatalog = async () => {
+    setCatalogLoading(true)
+    try {
+      const data = await fetchPoolsCatalog({
+        ...(catalogProtocol ? { protocol: catalogProtocol } : {}),
+        sortBy: catalogSortBy,
+        sortOrder: catalogSortOrder,
+        page: 1,
+        limit: 10,
+      })
+      setCatalogResult(JSON.stringify(data, null, 2))
+    } catch (err) {
+      setCatalogResult(`API Error: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setCatalogLoading(false)
+    }
+  }
+
+  const handleTestSourcesStatus = async () => {
+    setCatalogLoading(true)
+    try {
+      const data = await fetchPoolSourcesStatus()
+      setCatalogResult(JSON.stringify(data, null, 2))
+    } catch (err) {
+      setCatalogResult(`API Error: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setCatalogLoading(false)
+    }
+  }
+
+  const handleTestRiskEndpoint = async (endpoint: 'questionnaire' | 'me' | 'recommendations') => {
+    setRiskLoading(true)
+    try {
+      const data =
+        endpoint === 'questionnaire'
+          ? await fetchRiskQuestionnaire()
+          : endpoint === 'me'
+            ? await fetchMyRiskProfile()
+            : await fetchRiskRecommendations(1, 10)
+      setRiskResult(JSON.stringify(data, null, 2))
+    } catch (err) {
+      setRiskResult(`API Error: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setRiskLoading(false)
+    }
   }
 
   const handleGetPortfolio = async () => {
-    if (!jwtToken) return
+    if (!jwtToken || !walletPublicKey) return
     setPortfolioLoading(true)
     setPortfolioResult('Fetching portfolio data from backend...')
     try {
-      const pubKey = userPublicKey || 'unknown'
-      const data = await getPortfolioFromApi(pubKey, jwtToken)
+      const data = await getPortfolioFromApi(walletPublicKey, jwtToken)
       setPortfolioResult(JSON.stringify(data, null, 2))
     } catch (err) {
       setPortfolioResult(`API Error: ${err instanceof Error ? err.message : String(err)}`)
@@ -114,86 +178,60 @@ export function ApiTesterView() {
   }
 
   const handleSignAndSubmit = async () => {
-    if (!pendingTx || !window.freighterApi) return
+    if (!pendingTx || !walletPublicKey) return
     setSubmitLoading(true)
     setSubmitError(false)
-    setSubmitStatus('Please sign transaction in Freighter...')
+    setSubmitStatus('Please sign transaction in your wallet...')
     setSubmitResult('')
 
     try {
-      if (!window.freighterApi || !window.freighterApi.signTransaction) {
-        throw new Error('Freighter extension not found or signTransaction missing!')
-      }
-      const signedTx = await window.freighterApi.signTransaction(pendingTx.xdr, {
-        networkPassphrase: pendingTx.networkPassphrase,
-      })
+      assertTestnetPassphrase(pendingTx.networkPassphrase)
+      const signedTx = await signToString(
+        signWithConnectedWallet,
+        pendingTx.xdr,
+        pendingTx.networkPassphrase,
+        walletPublicKey,
+      )
 
-      setSubmitStatus('Signed! Submitting to Stellar Horizon Testnet...')
+      setSubmitStatus('Signed. Submitting to Stellar Horizon Testnet...')
       const submitData = await submitToHorizon(signedTx)
+      const txHash = (submitData as { hash?: string; id?: string }).hash || (submitData as { id?: string }).id || ''
 
-      setSubmitStatus('Transaction successful! Synchronizing portfolio...')
+      setSubmitStatus('Transaction submitted. Synchronizing portfolio...')
       setSubmitResult(
-        `Hash: ${(submitData as { hash?: string }).hash || 'Success'}\nLedger: ${(submitData as { ledger?: number }).ledger || 'N/A'}`,
+        `Hash: ${txHash || 'Success'}\nLedger: ${(submitData as { ledger?: number }).ledger || 'N/A'}`,
       )
 
-      // Sync portfolio
-      let syncShares = '10.0'
-      let syncA = '0'
-      let syncB = '0'
-      if (action === 'DEPOSIT') {
-        syncA = amountA
-        syncB = amountB
-      } else {
-        syncShares = `-${shareAmount}`
+      if (txHash) {
+        await syncPortfolioToApi({ poolId, txHash }, jwtToken)
       }
 
-      await syncPortfolioToApi(
-        {
-          poolId,
-          sharesAmount: syncShares,
-          assetAAmount: syncA,
-          assetBAmount: syncB,
-        },
-        jwtToken,
-      )
-
-      setSubmitStatus('Transaction Successful! Portfolio synchronized.')
+      setSubmitStatus('Transaction confirmed and portfolio synchronized.')
     } catch (err) {
       setSubmitError(true)
-      setSubmitStatus('Transaction failed!')
+      setSubmitStatus('Transaction failed')
       setSubmitResult(err instanceof Error ? err.message : String(err))
     } finally {
       setSubmitLoading(false)
     }
   }
 
+  const maskedToken = jwtToken ? `${jwtToken.slice(0, 12)}••••••••••••${jwtToken.slice(-8)}` : 'None'
+
   return (
     <div className="mx-auto max-w-4xl space-y-6 text-[#F0F0F0]">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#F2C12E]">Terminal8 API Tester & Auth</h1>
-          <p className="text-sm text-[#9CA3AF]">
-            Test live Freighter authentication, JWT Token generation, and backend XDR orchestration.
-          </p>
-        </div>
-        <a
-          href="/apiTester.html"
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-[#F0F0F0] transition hover:border-[#F2C12E] hover:text-[#F2C12E]"
-        >
-          <span>Open Static HTML Page</span>
-          <svg className="size-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
-          </svg>
-        </a>
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-[#F2C12E]">Terminal8 API Tester &amp; Auth</h1>
+        <p className="mt-1 text-sm text-[#9CA3AF]">
+          Inspect live Pool Discovery (DEL 1), Risk Profile &amp; Recommendations (DEL 3), Portfolio, and XDR Orchestration endpoints on Stellar Testnet.
+        </p>
       </div>
 
       {/* 1. Wallet Auth Card */}
-      <div className="rounded-2xl border border-white/10 bg-[#12121A] p-6 shadow-xl">
-        <h2 className="text-lg font-semibold text-[#F0F0F0]">1. Wallet Connection (Auth)</h2>
+      <div className="rounded-2xl border border-white/10 bg-[#0C1118] p-6 shadow-xl">
+        <h2 className="text-lg font-semibold text-[#F0F0F0]">1. Wallet Authentication</h2>
         <p className="mt-1 text-sm text-[#9CA3AF]">
-          Connect Freighter, sign challenge XDR, and obtain your backend JWT access token.
+          Sign a Testnet challenge using your connected Stellar wallet to obtain a scoped JWT session.
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button
@@ -201,38 +239,151 @@ export function ApiTesterView() {
             className="rounded-xl bg-[#F2C12E] px-4 py-2 text-sm font-semibold text-[#0A0A0E] transition hover:bg-[#F2C12E]/90"
             type="button"
           >
-            Login with Freighter
+            {walletStatus === 'CONNECTED' && walletPublicKey ? 'Authenticate Connected Wallet' : 'Connect Wallet'}
           </button>
           {jwtToken && (
-            <button
-              onClick={handleLogout}
-              className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 text-sm font-semibold text-red-300 transition hover:bg-red-500/20"
-              type="button"
-            >
-              Clear Token
-            </button>
+            <>
+              <button
+                onClick={() => setRevealToken((v) => !v)}
+                className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-sm font-semibold text-[#D7DEE8] transition hover:bg-white/10"
+                type="button"
+              >
+                {revealToken ? 'Hide Token' : 'Reveal Token'}
+              </button>
+              <button
+                onClick={handleLogout}
+                className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 text-sm font-semibold text-red-300 transition hover:bg-red-500/20"
+                type="button"
+              >
+                Clear Token
+              </button>
+            </>
           )}
         </div>
 
-        <div className={`mt-3 text-sm font-medium ${authError ? 'text-red-400' : 'text-emerald-400'}`}>
+        <div className={`mt-3 text-sm font-medium ${authError ? 'text-red-400' : 'text-[#35D49A]'}`}>
           {authStatus}
         </div>
 
-        <div className="mt-3 rounded-xl border border-white/10 bg-[#0A0A0E] p-4 font-mono text-xs text-[#E5E7EB] overflow-x-auto">
-          JWT Token: {jwtToken || 'None'}
+        <div className="mt-3 overflow-x-auto rounded-xl border border-white/10 bg-[#080B10] p-4 font-mono text-xs text-[#E5E7EB]">
+          JWT Token: {revealToken && jwtToken ? jwtToken : maskedToken}
         </div>
       </div>
 
-      {/* 2. Portfolio & PnL Card */}
-      <div className="rounded-2xl border border-blue-500/30 bg-[#12121A] p-6 shadow-xl">
-        <h2 className="text-lg font-semibold text-[#60A5FA]">2. Portfolio & PnL (Portfolio)</h2>
+      {/* 2. DEL 1 Pool Discovery & Source Status */}
+      <div className="space-y-4 rounded-2xl border border-[#35D49A]/25 bg-[#0C1118] p-6 shadow-xl">
+        <div>
+          <h2 className="text-lg font-semibold text-[#35D49A]">2. Pool Discovery &amp; Sources Status (DEL 1)</h2>
+          <p className="mt-1 text-sm text-[#9CA3AF]">
+            Test <code className="text-xs text-[#F2C12E]">GET /api/v1/pools</code> and{' '}
+            <code className="text-xs text-[#F2C12E]">GET /api/v1/pools/sources/status</code>.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            className="rounded-xl border border-white/10 bg-[#080B10] px-3 py-2 text-xs text-white"
+            value={catalogProtocol}
+            onChange={(e) => setCatalogProtocol(e.target.value as '' | PoolProtocolFilter)}
+          >
+            <option value="">All Protocols</option>
+            <option value="classic">Classic</option>
+            <option value="aquarius">Aquarius</option>
+            <option value="soroswap">Soroswap</option>
+          </select>
+          <select
+            className="rounded-xl border border-white/10 bg-[#080B10] px-3 py-2 text-xs text-white"
+            value={catalogSortBy}
+            onChange={(e) => setCatalogSortBy(e.target.value as PoolSortField)}
+          >
+            <option value="tvlUsd">tvlUsd</option>
+            <option value="estimatedApy">estimatedApy</option>
+            <option value="healthScore">healthScore</option>
+            <option value="feeBp">feeBp</option>
+            <option value="lastSyncedAt">lastSyncedAt</option>
+          </select>
+          <select
+            className="rounded-xl border border-white/10 bg-[#080B10] px-3 py-2 text-xs text-white"
+            value={catalogSortOrder}
+            onChange={(e) => setCatalogSortOrder(e.target.value as SortOrder)}
+          >
+            <option value="desc">desc (High to Low)</option>
+            <option value="asc">asc (Low to High)</option>
+          </select>
+          <button
+            onClick={handleTestPoolsCatalog}
+            disabled={catalogLoading}
+            className="rounded-xl bg-[#35D49A] px-4 py-2 text-xs font-semibold text-[#080B10] transition hover:opacity-90 disabled:opacity-50"
+            type="button"
+          >
+            GET /pools
+          </button>
+          <button
+            onClick={handleTestSourcesStatus}
+            disabled={catalogLoading}
+            className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/10 disabled:opacity-50"
+            type="button"
+          >
+            GET /pools/sources/status
+          </button>
+        </div>
+
+        <pre className="max-h-60 overflow-y-auto rounded-xl border border-white/10 bg-[#080B10] p-4 font-mono text-xs text-[#E5E7EB]">
+          {catalogResult}
+        </pre>
+      </div>
+
+      {/* 3. DEL 3 Risk Profile & Recommendations */}
+      <div className="space-y-4 rounded-2xl border border-[#F2C12E]/25 bg-[#0C1118] p-6 shadow-xl">
+        <div>
+          <h2 className="text-lg font-semibold text-[#F2C12E]">3. Risk Profile &amp; Recommendations (DEL 3)</h2>
+          <p className="mt-1 text-sm text-[#9CA3AF]">
+            Inspect active questionnaire, saved profile, and personalized Classic recommendations.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={() => void handleTestRiskEndpoint('questionnaire')}
+            disabled={riskLoading}
+            className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/10 disabled:opacity-50"
+            type="button"
+          >
+            GET /questionnaire
+          </button>
+          <button
+            onClick={() => void handleTestRiskEndpoint('me')}
+            disabled={!jwtToken || riskLoading}
+            className="rounded-xl bg-[#F2C12E] px-4 py-2 text-xs font-semibold text-[#0A0A0E] transition hover:opacity-90 disabled:opacity-50"
+            type="button"
+          >
+            GET /risk-profile/me
+          </button>
+          <button
+            onClick={() => void handleTestRiskEndpoint('recommendations')}
+            disabled={!jwtToken || riskLoading}
+            className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-blue-500 disabled:opacity-50"
+            type="button"
+          >
+            GET /me/recommendations
+          </button>
+        </div>
+
+        <pre className="max-h-60 overflow-y-auto rounded-xl border border-white/10 bg-[#080B10] p-4 font-mono text-xs text-[#E5E7EB]">
+          {riskResult}
+        </pre>
+      </div>
+
+      {/* 4. Portfolio & PnL Card */}
+      <div className="rounded-2xl border border-blue-500/25 bg-[#0C1118] p-6 shadow-xl">
+        <h2 className="text-lg font-semibold text-[#60A5FA]">4. Portfolio &amp; PnL (Portfolio)</h2>
         <p className="mt-1 text-sm text-[#9CA3AF]">
           Fetch connected wallet pool positions and profit/loss directly from backend.
         </p>
         <div className="mt-4">
           <button
             onClick={handleGetPortfolio}
-            disabled={!jwtToken || portfolioLoading}
+            disabled={!jwtToken || !walletPublicKey || portfolioLoading}
             className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:opacity-50"
             type="button"
           >
@@ -240,40 +391,40 @@ export function ApiTesterView() {
           </button>
         </div>
 
-        <pre className="mt-3 max-h-60 overflow-y-auto rounded-xl border border-white/10 bg-[#0A0A0E] p-4 font-mono text-xs text-[#E5E7EB]">
+        <pre className="mt-3 max-h-60 overflow-y-auto rounded-xl border border-white/10 bg-[#080B10] p-4 font-mono text-xs text-[#E5E7EB]">
           {portfolioResult}
         </pre>
       </div>
 
-      {/* 3. Transaction Orchestrator Card */}
-      <div className="rounded-2xl border border-white/10 bg-[#12121A] p-6 shadow-xl space-y-4">
+      {/* 5. Transaction Orchestrator Card */}
+      <div className="space-y-4 rounded-2xl border border-white/10 bg-[#0C1118] p-6 shadow-xl">
         <div>
-          <h2 className="text-lg font-semibold text-[#F0F0F0]">3. Transaction Builder (Orchestrator)</h2>
-          <p className="mt-1 text-sm text-[#9CA3AF]">Generate XDR for DEPOSIT or WITHDRAW operations.</p>
+          <h2 className="text-lg font-semibold text-[#F0F0F0]">5. Transaction Builder (Orchestrator)</h2>
+          <p className="mt-1 text-sm text-[#9CA3AF]">Generate XDR for Classic DEPOSIT or WITHDRAW operations.</p>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#9CA3AF] mb-1.5">
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">
               Pool ID
             </label>
             <input
               type="text"
               value={poolId}
               onChange={(e) => setPoolId(e.target.value)}
-              placeholder="e.g. e1f3b..."
-              className="w-full rounded-xl border border-white/10 bg-[#0A0A0E] px-3 py-2 text-sm text-[#F0F0F0] focus:border-[#F2C12E] focus:outline-none"
+              placeholder="e.g. 4cd1f6..."
+              className="w-full rounded-xl border border-white/10 bg-[#080B10] px-3 py-2 text-sm text-[#F0F0F0] focus:border-[#F2C12E] focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#9CA3AF] mb-1.5">
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">
               Action
             </label>
             <select
               value={action}
               onChange={(e) => setAction(e.target.value as 'DEPOSIT' | 'WITHDRAW')}
-              className="w-full rounded-xl border border-white/10 bg-[#0A0A0E] px-3 py-2 text-sm text-[#F0F0F0] focus:border-[#F2C12E] focus:outline-none"
+              className="w-full rounded-xl border border-white/10 bg-[#080B10] px-3 py-2 text-sm text-[#F0F0F0] focus:border-[#F2C12E] focus:outline-none"
             >
               <option value="DEPOSIT">Add Liquidity (DEPOSIT)</option>
               <option value="WITHDRAW">Remove Liquidity (WITHDRAW)</option>
@@ -282,50 +433,50 @@ export function ApiTesterView() {
         </div>
 
         {action === 'DEPOSIT' ? (
-          <div className="grid grid-cols-1 gap-4 rounded-xl border border-white/5 bg-[#0A0A0E]/50 p-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 rounded-xl border border-white/5 bg-[#080B10]/60 p-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-[#9CA3AF] mb-1">Amount A</label>
+              <label className="mb-1 block text-xs font-semibold text-[#9CA3AF]">Amount A</label>
               <input
                 type="number"
                 step="0.0000001"
                 value={amountA}
                 onChange={(e) => setAmountA(e.target.value)}
-                className="w-full rounded-xl border border-white/10 bg-[#12121A] px-3 py-2 text-sm text-[#F0F0F0]"
+                className="w-full rounded-xl border border-white/10 bg-[#0C1118] px-3 py-2 text-sm text-[#F0F0F0]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#9CA3AF] mb-1">Amount B</label>
+              <label className="mb-1 block text-xs font-semibold text-[#9CA3AF]">Amount B</label>
               <input
                 type="number"
                 step="0.0000001"
                 value={amountB}
                 onChange={(e) => setAmountB(e.target.value)}
-                className="w-full rounded-xl border border-white/10 bg-[#12121A] px-3 py-2 text-sm text-[#F0F0F0]"
+                className="w-full rounded-xl border border-white/10 bg-[#0C1118] px-3 py-2 text-sm text-[#F0F0F0]"
               />
             </div>
           </div>
         ) : (
-          <div className="rounded-xl border border-white/5 bg-[#0A0A0E]/50 p-4">
-            <label className="block text-xs font-semibold text-[#9CA3AF] mb-1">Share Amount</label>
+          <div className="rounded-xl border border-white/5 bg-[#080B10]/60 p-4">
+            <label className="mb-1 block text-xs font-semibold text-[#9CA3AF]">Share Amount</label>
             <input
               type="number"
               step="0.0000001"
               value={shareAmount}
               onChange={(e) => setShareAmount(e.target.value)}
-              className="w-full rounded-xl border border-white/10 bg-[#12121A] px-3 py-2 text-sm text-[#F0F0F0]"
+              className="w-full rounded-xl border border-white/10 bg-[#0C1118] px-3 py-2 text-sm text-[#F0F0F0]"
             />
           </div>
         )}
 
         <div>
-          <label className="block text-xs font-semibold uppercase tracking-wider text-[#9CA3AF] mb-1.5">
+          <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">
             Slippage (BPS e.g. 50 = 0.5%)
           </label>
           <input
             type="number"
             value={slippageBps}
             onChange={(e) => setSlippageBps(e.target.value)}
-            className="w-full rounded-xl border border-white/10 bg-[#0A0A0E] px-3 py-2 text-sm text-[#F0F0F0]"
+            className="w-full rounded-xl border border-white/10 bg-[#080B10] px-3 py-2 text-sm text-[#F0F0F0]"
           />
         </div>
 
@@ -338,32 +489,32 @@ export function ApiTesterView() {
           {buildLoading ? 'Building...' : 'Request XDR'}
         </button>
 
-        <pre className="max-h-60 overflow-y-auto rounded-xl border border-white/10 bg-[#0A0A0E] p-4 font-mono text-xs text-[#E5E7EB]">
+        <pre className="max-h-60 overflow-y-auto rounded-xl border border-white/10 bg-[#080B10] p-4 font-mono text-xs text-[#E5E7EB]">
           {buildResult}
         </pre>
 
         {pendingTx && (
-          <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-3">
-            <p className="text-sm font-semibold text-emerald-300">
-              XDR Ready! Sign with Freighter and submit to Horizon Testnet.
+          <div className="mt-4 space-y-3 rounded-xl border border-[#35D49A]/30 bg-[#35D49A]/10 p-4">
+            <p className="text-sm font-semibold text-[#35D49A]">
+              XDR ready. Sign with your wallet and submit to Horizon Testnet.
             </p>
             <button
               onClick={handleSignAndSubmit}
-              disabled={submitLoading}
-              className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+              disabled={submitLoading || !walletPublicKey}
+              className="rounded-xl bg-[#35D49A] px-4 py-2 text-sm font-semibold text-[#080B10] transition hover:opacity-90 disabled:opacity-50"
               type="button"
             >
               {submitLoading ? 'Submitting...' : 'Sign and Submit'}
             </button>
 
             {submitStatus && (
-              <div className={`text-sm font-medium ${submitError ? 'text-red-400' : 'text-emerald-400'}`}>
+              <div className={`text-sm font-medium ${submitError ? 'text-red-400' : 'text-[#35D49A]'}`}>
                 {submitStatus}
               </div>
             )}
 
             {submitResult && (
-              <pre className="max-h-40 overflow-y-auto rounded-xl border border-white/10 bg-[#0A0A0E] p-3 font-mono text-xs text-[#E5E7EB]">
+              <pre className="max-h-40 overflow-y-auto rounded-xl border border-white/10 bg-[#080B10] p-3 font-mono text-xs text-[#E5E7EB]">
                 {submitResult}
               </pre>
             )}

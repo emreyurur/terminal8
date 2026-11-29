@@ -63,7 +63,7 @@ export async function previewSingleAssetDeposit(
   sign: FreighterSignFn,
   params: SingleAssetParams,
 ): Promise<SingleAssetBuild> {
-  let jwt = getStoredJwtToken() ?? (await loginWithFreighterFlow(publicKey, sign))
+  let jwt = getStoredJwtToken(publicKey) ?? (await loginWithFreighterFlow(publicKey, sign))
   let res = await requestBuild(params, jwt)
 
   if (res.status === 401) {
@@ -72,7 +72,7 @@ export async function previewSingleAssetDeposit(
     res = await requestBuild(params, jwt)
   }
   if (!res.ok) throw new Error(await errorText(res))
-  const build = await res.json() as SingleAssetBuild
+  const build = (await res.json()) as SingleAssetBuild
   assertTestnetPassphrase(build.networkPassphrase)
   return build
 }
@@ -84,6 +84,7 @@ export async function submitSingleAssetDeposit(
   built: SingleAssetBuild,
   poolId: string,
 ): Promise<{ hash: string }> {
+  assertTestnetPassphrase(built.networkPassphrase)
   const signed = await signToString(sign, built.xdr, built.networkPassphrase, publicKey)
   const res = await submitToHorizon(signed)
   const hash = res.hash ?? res.id
@@ -91,17 +92,14 @@ export async function submitSingleAssetDeposit(
 
   // Best effort: keep the backend portfolio in step, a failure must not hide a confirmed deposit.
   try {
-    const jwt = getStoredJwtToken()
+    const jwt = getStoredJwtToken(publicKey)
     if (jwt) {
       await fetch(`${API_BASE}api/v1/portfolio/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt}` },
         body: JSON.stringify({
-          userAddress: publicKey,
-          txHash: hash,
           poolId,
-          amount: built.plan.expectedDepositSource,
-          action: 'DEPOSIT',
+          txHash: hash,
         }),
       })
     }

@@ -14,7 +14,11 @@ vi.mock('../services/alertsApi', () => ({
 }))
 
 vi.mock('@creit.tech/stellar-wallets-kit', () => ({ StellarWalletsKit: { signTransaction: vi.fn() } }))
-vi.mock('../services/terminal8Api', () => ({ getStoredJwtToken: () => 'test-token', loginWithFreighterFlow: vi.fn() }))
+vi.mock('../services/terminal8Api', () => ({
+  AUTH_CHANGED_EVENT: 'terminal8:auth-changed',
+  getStoredJwtToken: () => 'test-token',
+  loginWithFreighterFlow: vi.fn(),
+}))
 
 import { useAlertNotifications } from './useAlertNotifications'
 

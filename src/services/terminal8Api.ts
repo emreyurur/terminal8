@@ -10,35 +10,69 @@ export function assertTestnetPassphrase(networkPassphrase: string): void {
 }
 
 const JWT_STORAGE_KEY = 'terminal8_jwt_token'
+const JWT_OWNER_STORAGE_KEY = 'terminal8_jwt_owner'
+const ALERT_SESSION_STORAGE_KEY = 'terminal8_alert_session'
+export const AUTH_CHANGED_EVENT = 'terminal8:auth-changed'
 
-/**
- * Retrieves stored JWT access token from localStorage.
- */
-export function getStoredJwtToken(): string | null {
+function emitAuthChanged(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event(AUTH_CHANGED_EVENT))
+  }
+}
+
+export function getStoredJwtOwner(): string | null {
   try {
-    return localStorage.getItem(JWT_STORAGE_KEY)
+    return localStorage.getItem(JWT_OWNER_STORAGE_KEY)
   } catch {
     return null
   }
 }
 
 /**
- * Persists JWT access token in localStorage.
+ * Retrieves stored JWT access token from localStorage.
+ * When expectedPublicKey is provided, rejects and clears any token minted for a different wallet.
  */
-export function setStoredJwtToken(token: string): void {
+export function getStoredJwtToken(expectedPublicKey?: string | null): string | null {
+  try {
+    const token = localStorage.getItem(JWT_STORAGE_KEY)
+    if (!token) return null
+    if (expectedPublicKey) {
+      const owner = localStorage.getItem(JWT_OWNER_STORAGE_KEY)
+      if (owner && owner !== expectedPublicKey) {
+        clearStoredJwtToken()
+        return null
+      }
+    }
+    return token
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Persists JWT access token in localStorage and binds it to the authenticated wallet public key.
+ */
+export function setStoredJwtToken(token: string, ownerPublicKey?: string | null): void {
   try {
     localStorage.setItem(JWT_STORAGE_KEY, token)
+    if (ownerPublicKey) {
+      localStorage.setItem(JWT_OWNER_STORAGE_KEY, ownerPublicKey)
+    }
+    emitAuthChanged()
   } catch {
     // ignore storage errors
   }
 }
 
 /**
- * Clears stored JWT access token from localStorage.
+ * Clears stored JWT access token, wallet binding, and alert session scope.
  */
 export function clearStoredJwtToken(): void {
   try {
     localStorage.removeItem(JWT_STORAGE_KEY)
+    localStorage.removeItem(JWT_OWNER_STORAGE_KEY)
+    sessionStorage.removeItem(ALERT_SESSION_STORAGE_KEY)
+    emitAuthChanged()
   } catch {
     // ignore storage errors
   }
@@ -78,9 +112,7 @@ export interface HorizonSubmitResponse {
 
 export interface SyncPortfolioParams {
   poolId: string
-  sharesAmount: string
-  assetAAmount: string
-  assetBAmount: string
+  txHash: string
 }
 
 /**
@@ -99,7 +131,7 @@ export async function getAuthChallenge(publicKey: string): Promise<AuthChallenge
 /**
  * 2. Verifies signed XDR and returns JWT access token
  */
-export async function verifyAuthChallenge(signedXdr: string): Promise<string> {
+export async function verifyAuthChallenge(signedXdr: string, ownerPublicKey?: string): Promise<string> {
   const res = await fetch(`${API_BASE}auth/verify`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -111,7 +143,7 @@ export async function verifyAuthChallenge(signedXdr: string): Promise<string> {
   }
   const data: AuthVerifyResponse = await res.json()
   if (data.accessToken) {
-    setStoredJwtToken(data.accessToken)
+    setStoredJwtToken(data.accessToken, ownerPublicKey)
   }
   return data.accessToken
 }
@@ -181,7 +213,7 @@ export async function loginWithFreighterFlow(
     challenge.transaction,
     challenge.networkPassphrase,
   )
-  const token = await verifyAuthChallenge(signedXdr)
+  const token = await verifyAuthChallenge(signedXdr, publicKey)
   return token
 }
 
@@ -246,7 +278,7 @@ export async function executeApiPoolTransaction({
   signTransactionFn: FreighterSignFn
   params: BuildTransactionParams
 }): Promise<{ hash: string; status: string; xdr: string }> {
-  let jwt = getStoredJwtToken()
+  let jwt = getStoredJwtToken(publicKey)
 
   // If no token, authenticate via challenge -> sign -> verify
   if (!jwt) {
@@ -309,11 +341,8 @@ export async function executeApiPoolTransaction({
           Authorization: `Bearer ${jwt}`,
         },
         body: JSON.stringify({
-          userAddress: publicKey,
-          txHash: transactionHash,
           poolId: params.poolId,
-          amount: params.amountA ?? params.shareAmount ?? 0,
-          action: params.action,
+          txHash: transactionHash,
         }),
       },
     )
@@ -529,7 +558,7 @@ export interface PortfolioPositionsResponse {
 }
 
 export async function fetchLendingDashboard(publicKey: string): Promise<LendingDashboardResponse> {
-  const jwt = getStoredJwtToken()
+  const jwt = getStoredJwtToken(publicKey)
   const headers: Record<string, string> = { accept: '*/*' }
   if (jwt) headers.Authorization = `Bearer ${jwt}`
 
@@ -541,7 +570,7 @@ export async function fetchLendingDashboard(publicKey: string): Promise<LendingD
 }
 
 export async function fetchUserPortfolio(publicKey: string): Promise<PortfolioPositionsResponse> {
-  const jwt = getStoredJwtToken()
+  const jwt = getStoredJwtToken(publicKey)
   const headers: Record<string, string> = { accept: 'application/json' }
   if (jwt) headers.Authorization = `Bearer ${jwt}`
 
@@ -621,4 +650,174 @@ export async function getOnChainLpShares(
     balances: { liquidity_pool_id?: string; balance: string }[]
   }
   return account.balances.find((b) => b.liquidity_pool_id === poolId)?.balance ?? null
+}
+
+
+// ─── Multi-Protocol Pool Discovery & Catalog API (DEL 1) ───────────────────────
+
+export type PoolProtocolFilter = 'classic' | 'aquarius' | 'soroswap'
+
+export type PoolSortField = 'tvlUsd' | 'estimatedApy' | 'healthScore' | 'feeBp' | 'lastSyncedAt'
+
+export type SortOrder = 'asc' | 'desc'
+
+export interface ListPoolsQuery {
+  protocol?: PoolProtocolFilter
+  search?: string
+  minTvlUsd?: number
+  maxTvlUsd?: number
+  /** Minimum estimated APY as a ratio (e.g. 0.05 = 5%). */
+  minApy?: number
+  /** Maximum estimated APY as a ratio (e.g. 0.50 = 50%). */
+  maxApy?: number
+  minHealthScore?: number
+  maxHealthScore?: number
+  sortBy?: PoolSortField
+  sortOrder?: SortOrder
+  page?: number
+  limit?: number
+}
+
+export interface ApiPoolResponse {
+  id: string
+  protocol?: PoolProtocolFilter | string
+  network?: string
+  sourcePoolId?: string
+  feeBp: number
+  type: string
+  totalShares: number | string
+  assetACode: string
+  assetAIssuer: string | null
+  assetAContractId?: string | null
+  assetADecimals?: number
+  reserveA: number | string
+  assetBCode: string
+  assetBIssuer: string | null
+  assetBContractId?: string | null
+  assetBDecimals?: number
+  reserveB: number | string
+  totalTrustlines: number | null
+  tvlUsd?: string | number | null
+  volume24hUsd?: string | number | null
+  /** Annualized APY ratio (e.g. 0.0393 = 3.93%), or null when unavailable. */
+  estimatedApy?: number | string | null
+  rewardApy?: number | string | null
+  healthScore?: number | string | null
+  dataStatus?: 'fresh' | 'stale' | 'missing_price' | 'incomplete' | string
+  reserveDataStatus?: 'fresh' | 'stale' | string
+  metricsSource?: string | null
+  metricsObservedAt?: string | null
+  observationWindowSeconds?: number
+  lastSyncedAt: string
+  isActive: boolean
+}
+
+export interface PaginatedPoolsResponse {
+  data: ApiPoolResponse[]
+  total: number
+  page: number
+  limit: number
+  totalPages: number
+}
+
+export interface PoolSourceStatusItem {
+  protocol: PoolProtocolFilter | string
+  status: string
+  lastSuccessAt: string | null
+  lastAttemptAt: string | null
+  syncedCount: number
+  failedCount?: number
+  skippedCount?: number
+  isCompleteScan?: boolean
+  error: string | null
+}
+
+export interface PoolSourcesStatusResponse {
+  sources: PoolSourceStatusItem[]
+}
+
+export function buildPoolsQueryString(query: ListPoolsQuery = {}): string {
+  const params = new URLSearchParams()
+
+  if (query.protocol) params.set('protocol', query.protocol)
+  const trimmedSearch = query.search?.trim()
+  if (trimmedSearch) params.set('search', trimmedSearch)
+  if (query.minTvlUsd !== undefined && Number.isFinite(query.minTvlUsd)) params.set('minTvlUsd', String(query.minTvlUsd))
+  if (query.maxTvlUsd !== undefined && Number.isFinite(query.maxTvlUsd)) params.set('maxTvlUsd', String(query.maxTvlUsd))
+  if (query.minApy !== undefined && Number.isFinite(query.minApy)) params.set('minApy', String(query.minApy))
+  if (query.maxApy !== undefined && Number.isFinite(query.maxApy)) params.set('maxApy', String(query.maxApy))
+  if (query.minHealthScore !== undefined && Number.isFinite(query.minHealthScore)) {
+    params.set('minHealthScore', String(query.minHealthScore))
+  }
+  if (query.maxHealthScore !== undefined && Number.isFinite(query.maxHealthScore)) {
+    params.set('maxHealthScore', String(query.maxHealthScore))
+  }
+  if (query.sortBy) params.set('sortBy', query.sortBy)
+  if (query.sortOrder) params.set('sortOrder', query.sortOrder)
+  if (query.page !== undefined && Number.isInteger(query.page) && query.page >= 1) {
+    params.set('page', String(query.page))
+  }
+  if (query.limit !== undefined && Number.isInteger(query.limit) && query.limit >= 1) {
+    params.set('limit', String(query.limit))
+  }
+
+  return params.toString()
+}
+
+export async function fetchPoolsCatalog(
+  query: ListPoolsQuery = {},
+  signal?: AbortSignal,
+): Promise<PaginatedPoolsResponse> {
+  const qs = buildPoolsQueryString(query)
+  const url = `${API_BASE}api/v1/pools${qs ? `?${qs}` : ''}`
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal,
+  })
+  if (!res.ok) {
+    const errorText = await res.text()
+    throw new Error(`Failed to fetch pools (${res.status}): ${errorText}`)
+  }
+  const json = await res.json()
+  if (Array.isArray(json)) {
+    return {
+      data: json as ApiPoolResponse[],
+      total: json.length,
+      page: query.page ?? 1,
+      limit: query.limit ?? json.length,
+      totalPages: 1,
+    }
+  }
+  return {
+    data: Array.isArray(json?.data) ? (json.data as ApiPoolResponse[]) : [],
+    total: Number(json?.total ?? 0),
+    page: Number(json?.page ?? query.page ?? 1),
+    limit: Number(json?.limit ?? query.limit ?? 50),
+    totalPages: Number(json?.totalPages ?? 1),
+  }
+}
+
+export async function fetchPoolById(poolId: string, signal?: AbortSignal): Promise<ApiPoolResponse> {
+  const res = await fetch(`${API_BASE}api/v1/pools/${encodeURIComponent(poolId)}`, {
+    headers: { Accept: 'application/json' },
+    signal,
+  })
+  if (!res.ok) {
+    throw new Error(`Failed to fetch pool (${res.status})`)
+  }
+  return res.json() as Promise<ApiPoolResponse>
+}
+
+export async function fetchPoolSourcesStatus(signal?: AbortSignal): Promise<PoolSourcesStatusResponse> {
+  const res = await fetch(`${API_BASE}api/v1/pools/sources/status`, {
+    headers: { Accept: 'application/json' },
+    signal,
+  })
+  if (!res.ok) {
+    throw new Error(`Failed to fetch pool source statuses (${res.status})`)
+  }
+  const json = (await res.json()) as { sources?: PoolSourceStatusItem[] }
+  return {
+    sources: Array.isArray(json?.sources) ? json.sources : [],
+  }
 }

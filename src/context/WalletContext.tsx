@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { WalletStatus } from '../types/stellar'
 import { WalletContext } from './walletContextValue'
 import { classifyWalletError, isWalletCancellationError } from '../lib/walletErrors'
+import { clearStoredJwtToken, getStoredJwtOwner } from '../services/terminal8Api'
 
 export type { WalletErrorType } from '../lib/walletErrors'
 
@@ -68,7 +69,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [publicKey, setPublicKey] = useState<string | null>(() => (initialSession ? initialSession.publicKey : null))
   const [network, setNetwork] = useState<string | null>(() => (initialSession ? initialSession.network : null))
   const [networkPassphrase, setNetworkPassphrase] = useState<string | null>(() => (initialSession ? initialSession.networkPassphrase : null))
-  const [sorobanRpcUrl, setSorobanRpcUrl] = useState<string | null>((() => (initialSession ? initialSession.sorobanRpcUrl : null)))
+  const [sorobanRpcUrl, setSorobanRpcUrl] = useState<string | null>(() => (initialSession ? initialSession.sorobanRpcUrl : null))
   const [networkUrl, setNetworkUrl] = useState<string | null>(() => (initialSession ? initialSession.networkUrl : null))
   const [error, setError] = useState<string | null>(null)
   const [errorType, setErrorType] = useState<ReturnType<typeof classifyWalletError>['type'] | null>(null)
@@ -79,7 +80,6 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setErrorType(null)
 
     try {
-      // Opens multi-wallet selection modal (Freighter, xBull, LOBSTR, Albedo)
       const { address } = await StellarWalletsKit.authModal()
 
       const networkInfo = await StellarWalletsKit.getNetwork()
@@ -88,7 +88,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       const isTestnet = passphrase.toLowerCase().includes('test')
       if (!isTestnet) {
         await StellarWalletsKit.disconnect()
+        clearStoredJwtToken()
         throw new Error('Terminal8 supports Stellar Testnet only. Switch your wallet network to Testnet and reconnect.')
+      }
+
+      // Never reuse a JWT minted for a different wallet account.
+      const previousOwner = getStoredJwtOwner()
+      if ((publicKey && publicKey !== address) || (previousOwner && previousOwner !== address)) {
+        clearStoredJwtToken()
       }
 
       const resolvedNetworkUrl = import.meta.env.VITE_HORIZON_TESTNET_URL || 'https://horizon-testnet.stellar.org'
@@ -111,7 +118,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       })
     } catch (reason) {
       if (isWalletCancellationError(reason)) {
-        setStatus('DISCONNECTED')
+        setStatus(publicKey ? 'CONNECTED' : 'DISCONNECTED')
         setError(null)
         setErrorType(null)
         return
@@ -127,7 +134,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       setError(message)
       setErrorType(type)
     }
-  }, [])
+  }, [publicKey])
 
   const reset = useCallback(async () => {
     try {
@@ -135,6 +142,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore disconnect errors
     }
+    clearStoredJwtToken()
     setStatus('DISCONNECTED')
     setPublicKey(null)
     setNetwork(null)
@@ -146,9 +154,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     saveWalletSession(null)
   }, [])
 
-  // Listen for kit-level disconnect events
   useEffect(() => {
     const unsub = StellarWalletsKit.on('DISCONNECT' as never, () => {
+      clearStoredJwtToken()
       setStatus('DISCONNECTED')
       setPublicKey(null)
       setNetwork(null)

@@ -1,144 +1,274 @@
-import { useState, type ReactNode } from 'react'
-import type { RiskProfile } from '../../types/stellar'
+import { useEffect, useMemo, useState } from 'react'
+import { AlertCircle, Check, X } from 'lucide-react'
+import type { RiskProfileModel } from '../../hooks/useRiskProfile'
+import {
+  riskLevelLabel,
+  type RiskProfileCompleted,
+  type SubmittedAnswer,
+} from '../../services/riskProfileApi'
+import type { RiskLevel } from '../../types/stellar'
 
-type QuizOption = {
-  label: string
-  description: string
-  score: number
-}
-
-type QuizQuestion = {
-  id: string
-  question: string
-  options: QuizOption[]
-}
-
-const questions: QuizQuestion[] = [
+const levelMeta: Record<
+  RiskLevel,
   {
-    id: 'experience',
-    question: 'What is your DeFi experience level?',
-    options: [
-      { label: 'New to DeFi', description: "I'm just getting started", score: 0 },
-      { label: 'Some experience', description: "I've used a few protocols before", score: 1 },
-      { label: 'Experienced', description: 'I actively use DeFi across multiple chains', score: 2 },
-    ],
-  },
-  {
-    id: 'volatility',
-    question: 'How much volatility can you handle?',
-    options: [
-      { label: 'Minimal', description: 'I prioritize protecting my capital', score: 0 },
-      { label: 'Moderate', description: 'Some swings are fine for better returns', score: 1 },
-      { label: 'High', description: 'I embrace risk for maximum yield', score: 2 },
-    ],
-  },
-  {
-    id: 'horizon',
-    question: 'What is your investment horizon?',
-    options: [
-      { label: 'Short-term', description: 'Less than 3 months', score: 0 },
-      { label: 'Medium-term', description: '3 to 12 months', score: 1 },
-      { label: 'Long-term', description: 'More than a year', score: 2 },
-    ],
-  },
-]
-
-function scoreToProfile(total: number): RiskProfile {
-  if (total <= 2) return 'Conservative'
-  if (total <= 4) return 'Moderate'
-  return 'Aggressive'
-}
-
-const profileMeta: Record<
-  RiskProfile,
-  { description: string; color: string; dotColor: string; icon: ReactNode }
+    title: string
+    description: string
+    color: string
+    dotColor: string
+    barColor: string
+    activeIndex: 0 | 1 | 2
+  }
 > = {
-  Conservative: {
-    description: 'Stable lending pools with predictable yields and lower exposure.',
-    color: 'text-[#16A34A]',
-    dotColor: 'bg-[#16A34A]',
-    icon: (
-      <div className="mx-auto mb-4 flex size-16 items-center justify-center rounded-2xl border border-[#16A34A]/30 bg-[#16A34A]/15 text-[#16A34A]">
-        <svg className="size-8" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-        </svg>
-      </div>
-    ),
+  LOW: {
+    title: 'Conservative',
+    description: 'Prioritizes principal protection, deeper liquidity, and lower-risk Stellar Classic pools.',
+    color: 'text-[#35D49A]',
+    dotColor: 'bg-[#35D49A]',
+    barColor: 'bg-[#35D49A]',
+    activeIndex: 0,
   },
-  Moderate: {
-    description: 'A balanced mix of lending and LP positions for solid risk-adjusted returns.',
+  MEDIUM: {
+    title: 'Balanced',
+    description: 'Balances fee yield with liquidity depth across low- and medium-risk Classic pools.',
     color: 'text-[#F2C12E]',
     dotColor: 'bg-[#F2C12E]',
-    icon: (
-      <div className="mx-auto mb-4 flex size-16 items-center justify-center rounded-2xl border border-[#F2C12E]/30 bg-[#F2C12E]/15 text-[#F2C12E]">
-        <svg className="size-8" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
-        </svg>
-      </div>
-    ),
+    barColor: 'bg-[#F2C12E]',
+    activeIndex: 1,
   },
-  Aggressive: {
-    description: 'High-yield LP and rewards. Higher APY comes with more market exposure.',
-    color: 'text-[#F97316]',
-    dotColor: 'bg-[#F97316]',
-    icon: (
-      <div className="mx-auto mb-4 flex size-16 items-center justify-center rounded-2xl border border-[#F97316]/30 bg-[#F97316]/15 text-[#F97316]">
-        <svg className="size-8" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-        </svg>
-      </div>
-    ),
+  HIGH: {
+    title: 'Aggressive',
+    description: 'Includes the full range of eligible Classic pools, including higher-volatility yield pairs.',
+    color: 'text-[#EF4444]',
+    dotColor: 'bg-[#EF4444]',
+    barColor: 'bg-[#EF4444]',
+    activeIndex: 2,
   },
+}
+
+const SPECTRUM_TIERS: Array<{ level: RiskLevel; label: string; range: string }> = [
+  { level: 'LOW', label: 'Conservative', range: '0–2' },
+  { level: 'MEDIUM', label: 'Balanced', range: '3–5' },
+  { level: 'HIGH', label: 'Aggressive', range: '6–8' },
+]
+
+function RiskSpectrumBar({
+  effectiveLevel,
+  score,
+}: {
+  effectiveLevel: RiskLevel
+  score: number
+}) {
+  const meta = levelMeta[effectiveLevel]
+  const clampedPct = Math.max(4, Math.min(96, (score / 8) * 100))
+
+  return (
+    <div className="rounded-xl border border-white/[0.07] bg-[#0B1017] p-4">
+      <div className="mb-2.5 flex items-center justify-between text-[11px] font-medium">
+        <span className="text-[#98A6B7]">Risk Spectrum</span>
+        <span className="font-mono tabular-nums text-[#D7DEE8]">{score} / 8 pts</span>
+      </div>
+
+      {/* 3-segment quantitative risk meter */}
+      <div className="relative">
+        <div className="grid grid-cols-3 gap-1.5">
+          {SPECTRUM_TIERS.map((tier, idx) => {
+            const isActive = idx === meta.activeIndex
+            return (
+              <div
+                key={tier.level}
+                className={`h-2 rounded-full transition-all ${
+                  isActive ? meta.barColor : 'bg-white/[0.08]'
+                }`}
+              />
+            )
+          })}
+        </div>
+
+        {/* Score tick indicator */}
+        <div
+          className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
+          style={{ left: `${clampedPct}%` }}
+        >
+          <span className="block size-3 rounded-full border-2 border-[#0B1017] bg-white shadow-sm" />
+        </div>
+      </div>
+
+      <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-[11px]">
+        {SPECTRUM_TIERS.map((tier, idx) => {
+          const isActive = idx === meta.activeIndex
+          return (
+            <div
+              key={tier.level}
+              className={idx === 0 ? 'text-left' : idx === 1 ? 'text-center' : 'text-right'}
+            >
+              <span className={isActive ? `font-semibold ${meta.color}` : 'text-[#657284]'}>
+                {tier.label}
+              </span>
+              <span className="ml-1 font-mono text-[10px] text-[#4B5563]">{tier.range}</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
 }
 
 export function RiskQuiz({
-  onComplete,
-  onSkip,
+  model,
+  connected,
+  onConnectWallet,
+  onClose,
 }: {
-  onComplete: (profile: RiskProfile) => void
-  onSkip: () => void
+  model: RiskProfileModel
+  connected: boolean
+  onConnectWallet: () => void
+  onClose: () => void
 }) {
+  const questions = useMemo(() => model.questionnaire?.questions ?? [], [model.questionnaire])
+  const initialSelections = useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const answer of model.completedProfile?.answers ?? []) {
+      map[answer.questionId] = answer.optionId
+    }
+    return map
+  }, [model.completedProfile])
+
   const [step, setStep] = useState(0)
-  const [answers, setAnswers] = useState<number[]>([])
-  const [selected, setSelected] = useState<number | null>(null)
-  const [result, setResult] = useState<RiskProfile | null>(null)
+  const [userSelections, setUserSelections] = useState<Record<string, string>>({})
+  const [savedProfile, setSavedProfile] = useState<RiskProfileCompleted | null>(null)
+  const [localError, setLocalError] = useState<string | null>(null)
 
-  const currentQuestion = questions[step]
+  const selections = useMemo(
+    () => ({ ...initialSelections, ...userSelections }),
+    [initialSelections, userSelections],
+  )
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !model.submitting) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [model.submitting, onClose])
+
   const totalSteps = questions.length
+  const safeStep = Math.min(step, Math.max(0, totalSteps - 1))
+  const currentQuestion = questions[safeStep]
+  const currentSelection = currentQuestion ? selections[currentQuestion.id] : undefined
+  const isLastStep = totalSteps > 0 && safeStep === totalSteps - 1
 
-  const handleContinue = () => {
-    if (selected === null) return
+  const handleSelectOption = (questionId: string, optionId: string) => {
+    setLocalError(null)
+    setUserSelections((prev) => ({ ...prev, [questionId]: optionId }))
+  }
 
-    const nextAnswers = [...answers, selected]
+  const handleSubmit = async () => {
+    if (!connected) {
+      onConnectWallet()
+      return
+    }
 
-    if (step < totalSteps - 1) {
-      setAnswers(nextAnswers)
-      setSelected(null)
-      setStep(step + 1)
-    } else {
-      const total = nextAnswers.reduce((sum, s) => sum + s, 0)
-      setResult(scoreToProfile(total))
+    const answers: SubmittedAnswer[] = questions
+      .map((q) => ({ questionId: q.id, optionId: selections[q.id] ?? '' }))
+      .filter((a) => a.optionId !== '')
+
+    if (answers.length !== questions.length) {
+      setLocalError('Please answer all questions before submitting.')
+      return
+    }
+
+    setLocalError(null)
+    try {
+      const result = await model.submitAssessment(answers)
+      setSavedProfile(result)
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to save risk profile.')
     }
   }
 
-  if (result) {
-    const meta = profileMeta[result]
+  const handleNext = () => {
+    if (!currentQuestion || !currentSelection) return
+    if (!isLastStep) {
+      setStep((s) => s + 1)
+      return
+    }
+    void handleSubmit()
+  }
+
+  if (savedProfile) {
+    const meta = levelMeta[savedProfile.effectiveLevel]
+    const cappedByMinimalIl =
+      savedProfile.answers.some(
+        (a) => a.questionId === 'impermanent_loss_tolerance' && a.optionId === 'il_minimal',
+      ) && savedProfile.calculatedScore >= 3
+
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0D0D12]/80 px-4 backdrop-blur-sm">
-        <div className="w-full max-w-sm overflow-hidden rounded-2xl border border-white/[0.12] bg-[#14141E] shadow-2xl">
-          <div className="p-8 text-center">
-            <div>{meta.icon}</div>
-            <p className="text-xs uppercase tracking-[0.18em] text-[#9CA3AF]">Your risk profile</p>
-            <h2 className={`mt-2 text-4xl font-bold ${meta.color}`}>{result}</h2>
-            <p className="mt-3 text-sm leading-relaxed text-[#9CA3AF]">{meta.description}</p>
-          </div>
-          <div className="border-t border-white/[0.08] p-6">
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B10]/85 px-4 backdrop-blur-sm"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose()
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="risk-result-title"
+      >
+        <div className="w-full max-w-md overflow-hidden rounded-2xl border border-white/[0.10] bg-[#111620] shadow-2xl">
+          <div className="flex items-center justify-between border-b border-white/[0.07] px-6 py-4">
+            <div className="flex items-center gap-2">
+              <span className={`size-2 rounded-full ${meta.dotColor}`} aria-hidden="true" />
+              <p className="text-[11px] font-medium uppercase tracking-[0.16em] text-[#98A6B7]">
+                Risk Assessment Complete
+              </p>
+            </div>
             <button
-              className="w-full rounded-xl bg-[#F2C12E] py-3.5 text-sm font-semibold text-[#0D0D12] transition duration-150 hover:bg-[#F2C12E]/90"
-              onClick={() => onComplete(result)}
+              aria-label="Close"
+              className="flex size-8 items-center justify-center rounded-lg text-[#98A6B7] transition hover:bg-white/[0.06] hover:text-white"
+              onClick={onClose}
               type="button"
             >
-              View personalized opportunities →
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="space-y-5 p-6">
+            <div>
+              <div className="flex items-baseline justify-between gap-3">
+                <h2 id="risk-result-title" className={`text-3xl font-semibold tracking-tight ${meta.color}`}>
+                  {meta.title}
+                </h2>
+                <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 font-mono text-xs font-medium text-[#D7DEE8]">
+                  {savedProfile.effectiveLevel}
+                </span>
+              </div>
+              <p className="mt-2.5 text-sm leading-relaxed text-[#98A6B7]">{meta.description}</p>
+            </div>
+
+            <RiskSpectrumBar
+              effectiveLevel={savedProfile.effectiveLevel}
+              score={savedProfile.calculatedScore}
+            />
+
+            {cappedByMinimalIl && (
+              <p className="rounded-lg border border-[#35D49A]/25 bg-[#35D49A]/[0.08] px-3.5 py-2.5 text-xs leading-5 text-[#A7F3D0]">
+                Minimal impermanent loss tolerance overrides score-based tiering, capping your profile at{' '}
+                <strong>{riskLevelLabel(savedProfile.calculatedLevel)}</strong>.
+              </p>
+            )}
+
+            <p className="text-[11px] leading-4 text-[#657284]">
+              Informational recommendations only based on your selected preferences — not financial advice or a guarantee of returns.
+            </p>
+          </div>
+
+          <div className="border-t border-white/[0.07] px-6 py-4">
+            <button
+              className="w-full rounded-xl bg-[#F2C12E] py-3 text-sm font-semibold text-[#0D0D12] transition hover:bg-[#FDE047]"
+              onClick={onClose}
+              type="button"
+            >
+              View Personalized Pools
             </button>
           </div>
         </div>
@@ -147,86 +277,151 @@ export function RiskQuiz({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0D0D12]/80 px-4 backdrop-blur-sm">
-      <div className="w-full max-w-sm overflow-hidden rounded-2xl border border-white/[0.12] bg-[#14141E] shadow-2xl">
-        <div className="p-6 pb-0">
-          <div className="mb-5 flex items-center justify-between">
-            <p className="text-xs uppercase tracking-[0.18em] text-[#9CA3AF]">
-              Risk assessment · {step + 1}/{totalSteps}
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B10]/85 px-4 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !model.submitting) onClose()
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="risk-quiz-title"
+    >
+      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-white/[0.12] bg-[#111620] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-6 py-4">
+          <div>
+            <p className="text-[11px] font-medium uppercase tracking-[0.16em] text-[#F2C12E]">
+              Risk Assessment{totalSteps > 0 ? ` · ${safeStep + 1} / ${totalSteps}` : ''}
             </p>
-            <button
-              className="text-xs text-[#9CA3AF] underline underline-offset-4 transition hover:text-[#F0F0F0]"
-              onClick={onSkip}
-              type="button"
-            >
-              Skip
-            </button>
+            <p className="mt-0.5 text-xs text-[#718096]">
+              {model.questionnaire ? `Questionnaire ${model.questionnaire.version}` : 'Loading questions...'}
+            </p>
           </div>
-
-          <div className="mb-5 flex gap-1.5">
-            {questions.map((_, i) => (
-              <div
-                className={`h-1 flex-1 rounded-full transition-all duration-300 ${
-                  i <= step ? 'bg-[#F2C12E]' : 'bg-white/[0.12]'
-                }`}
-                key={i}
-              />
-            ))}
-          </div>
-
-          <h2 className="text-xl font-semibold leading-snug text-[#F0F0F0]">
-            {currentQuestion.question}
-          </h2>
-        </div>
-
-        <div className="space-y-2 p-6">
-          {currentQuestion.options.map((option) => {
-            const isSelected = selected === option.score
-            return (
-              <button
-                className={`w-full rounded-xl border p-4 text-left transition-all duration-150 ${
-                  isSelected
-                    ? 'border-[#F2C12E] bg-[#F2C12E] text-[#0D0D12]'
-                    : 'border-white/[0.12] bg-white/[0.04] text-[#F0F0F0] hover:border-white/[0.2] hover:bg-white/[0.08]'
-                }`}
-                key={option.label}
-                onClick={() => setSelected(option.score)}
-                type="button"
-              >
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <p className="font-semibold">{option.label}</p>
-                    <p
-                      className={`mt-0.5 text-sm ${isSelected ? 'text-[#0D0D12]/70' : 'text-[#9CA3AF]'}`}
-                    >
-                      {option.description}
-                    </p>
-                  </div>
-                  <span
-                    className={`flex size-5 shrink-0 items-center justify-center rounded-full border text-xs font-bold transition-all duration-150 ${
-                      isSelected
-                        ? 'border-[#0D0D12]/30 bg-[#0D0D12]/15 text-[#0D0D12]'
-                        : 'border-white/[0.2] bg-transparent'
-                    }`}
-                  >
-                    {isSelected ? '✓' : ''}
-                  </span>
-                </div>
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="border-t border-white/[0.08] p-6 pt-0">
           <button
-            className="w-full rounded-xl bg-[#F2C12E] py-3.5 text-sm font-semibold text-[#0D0D12] transition duration-150 hover:bg-[#F2C12E]/90 disabled:cursor-not-allowed disabled:opacity-40"
-            disabled={selected === null}
-            onClick={handleContinue}
+            aria-label="Close risk assessment"
+            className="flex size-8 items-center justify-center rounded-lg text-[#98A6B7] transition hover:bg-white/[0.06] hover:text-white"
+            onClick={onClose}
             type="button"
           >
-            {step < totalSteps - 1 ? 'Continue' : 'See my profile'}
+            <X className="size-4" aria-hidden="true" />
           </button>
         </div>
+
+        {model.questionnaireLoading && !currentQuestion ? (
+          <div className="space-y-3 p-6">
+            <div className="h-5 w-3/4 animate-pulse rounded bg-white/[0.08]" />
+            <div className="h-14 w-full animate-pulse rounded-xl bg-white/[0.06]" />
+            <div className="h-14 w-full animate-pulse rounded-xl bg-white/[0.06]" />
+            <div className="h-14 w-full animate-pulse rounded-xl bg-white/[0.06]" />
+          </div>
+        ) : !currentQuestion ? (
+          <div className="p-6 text-center">
+            <AlertCircle className="mx-auto size-8 text-red-400" aria-hidden="true" />
+            <p className="mt-3 text-sm font-medium text-white">Unable to load risk assessment</p>
+            <p className="mt-1 text-xs text-[#98A6B7]">{model.questionnaireError ?? 'Please try again.'}</p>
+            <button
+              className="mt-4 rounded-xl bg-[#F2C12E] px-5 py-2.5 text-xs font-semibold text-[#0D0D12]"
+              onClick={() => void model.reloadQuestionnaire()}
+              type="button"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="px-6 pt-5">
+              <div className="mb-5 flex gap-1.5">
+                {questions.map((q, idx) => (
+                  <div
+                    className={`h-1 flex-1 rounded-full transition-all duration-300 ${
+                      idx <= safeStep ? 'bg-[#F2C12E]' : 'bg-white/[0.10]'
+                    }`}
+                    key={q.id}
+                  />
+                ))}
+              </div>
+
+              <h2 id="risk-quiz-title" className="text-lg font-semibold leading-snug text-white">
+                {currentQuestion.prompt}
+              </h2>
+            </div>
+
+            <div className="space-y-2.5 p-6">
+              {currentQuestion.options.map((option) => {
+                const isSelected = currentSelection === option.id
+                return (
+                  <button
+                    className={`w-full rounded-xl border p-4 text-left transition-all duration-150 ${
+                      isSelected
+                        ? 'border-[#F2C12E] bg-[#F2C12E]/15 text-white'
+                        : 'border-white/[0.09] bg-white/[0.03] text-[#D7DEE8] hover:border-white/[0.2] hover:bg-white/[0.06]'
+                    }`}
+                    key={option.id}
+                    onClick={() => handleSelectOption(currentQuestion.id, option.id)}
+                    type="button"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-sm font-medium leading-snug">{option.label}</span>
+                      <span
+                        className={`flex size-5 shrink-0 items-center justify-center rounded-full border transition ${
+                          isSelected
+                            ? 'border-[#F2C12E] bg-[#F2C12E] text-[#0D0D12]'
+                            : 'border-white/[0.2] bg-transparent'
+                        }`}
+                      >
+                        {isSelected && <Check className="size-3" strokeWidth={3} aria-hidden="true" />}
+                      </span>
+                    </div>
+                  </button>
+                )
+              })}
+
+              {(localError || model.error) && (
+                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+                  {localError ?? model.error}
+                </div>
+              )}
+
+              {isLastStep && connected && !model.signedIn && (
+                <p className="rounded-xl border border-[#3B82F6]/25 bg-[#3B82F6]/10 px-3.5 py-2.5 text-xs text-[#BFDBFE]">
+                  Submitting will ask your connected wallet to sign a free Testnet auth challenge so your risk profile is saved securely.
+                </p>
+              )}
+            </div>
+
+            <div className="border-t border-white/[0.07] px-6 py-4">
+              <div className="flex items-center gap-2.5">
+                {safeStep > 0 && (
+                  <button
+                    className="inline-flex h-11 items-center justify-center rounded-xl border border-white/[0.1] px-4 text-sm font-medium text-[#D7DEE8] transition hover:border-white/[0.2] hover:text-white"
+                    disabled={model.submitting}
+                    onClick={() => setStep((s) => Math.max(0, s - 1))}
+                    type="button"
+                  >
+                    Back
+                  </button>
+                )}
+
+                <button
+                  className="h-11 flex-1 rounded-xl bg-[#F2C12E] text-sm font-semibold text-[#0D0D12] transition hover:bg-[#FDE047] disabled:cursor-not-allowed disabled:opacity-40"
+                  disabled={!currentSelection || model.submitting}
+                  onClick={handleNext}
+                  type="button"
+                >
+                  {model.submitting
+                    ? 'Saving risk profile...'
+                    : !isLastStep
+                      ? 'Continue'
+                      : !connected
+                        ? 'Connect Wallet & Save'
+                        : 'Save My Risk Profile'}
+                </button>
+              </div>
+              <p className="mt-3 text-center text-[11px] text-[#718096]">
+                Informational recommendations only — not financial advice.
+              </p>
+            </div>
+          </>
+        )}
       </div>
     </div>
   )

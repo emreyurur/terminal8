@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { LockKeyhole, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { AlertTriangle, LockKeyhole, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react'
 import xlmLogo from '../../assets/xlm.svg'
 import usdcLogo from '../../assets/usdc.svg'
 import aquaLogo from '../../assets/aquaris.svg'
@@ -21,11 +21,18 @@ import { SingleAssetDepositPanel } from './SingleAssetDepositPanel'
 import { TransactionReceipt } from './TransactionReceipt'
 import { executeOnChainTrustVote, fetchOnChainPoolScore } from '../../services/poolVotingContract'
 import { estimateSecondaryAmount } from '../../services/soroswapLiquidity'
-import { signTransaction } from '@stellar/freighter-api'
+import { formatUsdCompact, toBackendDepositAmounts } from '../../hooks/usePools'
+import { signWithConnectedWallet } from '../../services/walletSigner'
 import type { DeFiPool, LocalPosition } from '../../types/stellar'
 
 function getNowTimestamp(): number {
   return Date.now()
+}
+
+function parseMetricNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
 }
 
 function pnlTextColor(value: number): string {
@@ -146,7 +153,7 @@ function PerformanceAreaChart({
     ? `${linePath} L ${pts[pts.length - 1].x},${padTop + chartH} L ${pts[0].x},${padTop + chartH} Z`
     : ''
 
-  const color = metric === 'apy' ? '#3B82F6' : '#16A34A'
+  const color = metric === 'apy' ? '#3B82F6' : '#35D49A'
   const activePt = hoverIdx !== null ? pts[hoverIdx] : pts[pts.length - 1]
 
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -307,7 +314,7 @@ function PositionMetricChart({ data, metric }: { data: PositionMetricPoint[]; me
         ))}
         {areaPath && <path d={areaPath} fill={`url(#position-metric-${metric})`} />}
         {linePath && <path d={linePath} fill="none" stroke={color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" />}
-        {activePoint && <circle cx={activePoint.x} cy={activePoint.y} fill="#111119" r="5" stroke={color} strokeWidth="3" />}
+        {activePoint && <circle cx={activePoint.x} cy={activePoint.y} fill="#0C1118" r="5" stroke={color} strokeWidth="3" />}
         {points.filter((_, index) => index === 0 || index === Math.floor(points.length / 2) || index === points.length - 1).map((point, index) => (
           <text key={`${point.timestamp}-${index}`} className="fill-[#6B7280] text-[10px]" textAnchor={index === 0 ? 'start' : index === 2 ? 'end' : 'middle'} x={point.x} y={height - 6}>{point.date}</text>
         ))}
@@ -481,9 +488,10 @@ export function PoolDetailsView({
     queueMicrotask(() => setHistoryLoading(true))
     fetchTransactionHistory(20, 1)
       .then((items) => {
-        const filtered = (items ?? []).filter(
-          (item) => item.poolId === pool.id || String(item.asset || item.tokenCode || '').toUpperCase() === String(pool.asset).toUpperCase(),
-        )
+        const filtered = (items ?? []).filter((item) => {
+          if (item.poolId) return item.poolId === pool.id
+          return String(item.asset || item.tokenCode || '').toUpperCase() === String(pool.asset).toUpperCase()
+        })
         setHistoryItems(filtered)
       })
       .catch(() => {
@@ -499,6 +507,10 @@ export function PoolDetailsView({
   const canSign = isConnected && isTestnet
 
   const isLP = pool.category === 'AMM LP' || pool.category === 'AMM Rewards'
+  const pairLabel = pool.secondaryAsset ? `${pool.asset} / ${pool.secondaryAsset}` : pool.asset
+  const depositSupported = pool.depositSupported !== false && pool.protocolKey !== 'aquarius' && pool.protocolKey !== 'soroswap'
+  const feeDisplay = pool.feeBp != null ? `${(pool.feeBp / 100).toFixed(2)}%` : '--'
+  const volume24hDisplay = pool.volume24h && pool.volume24h !== '-' ? pool.volume24h : '--'
   const secondaryAsset = pool.secondaryAsset
   const secondaryAmount = isLP && secondaryAsset
     ? estimateSecondaryAmount(pool.asset, amount, secondaryAsset, pool.reserveA, pool.reserveB)
@@ -589,26 +601,17 @@ export function PoolDetailsView({
   const apiDashboard = dashboardState.status === 'success' ? dashboardState.data : undefined
   const vaultOverview = apiDashboard?.vaultOverview
 
-  const hasVaultOverview = Boolean(vaultOverview)
-  const utilizationPct = hasVaultOverview && Number.isFinite(Number(vaultOverview?.utilization))
-    ? Number(vaultOverview?.utilization)
-    : Number.isFinite(Number(pool.utilization)) ? Number(pool.utilization) : 0
+  const parsedSupplied = parseMetricNumber(vaultOverview?.totalSupplied)
+  const suppliedVal = parsedSupplied ?? (pool.depositsAvailable ? safeTvlRaw : null)
+  const totalSuppliedUsd = suppliedVal !== null ? formatUsdCompact(suppliedVal) : pool.tvl
 
-  const rawSupplied = Number(vaultOverview?.totalSupplied)
-  const suppliedVal = hasVaultOverview && Number.isFinite(rawSupplied) ? rawSupplied : safeTvlRaw
-  const rawBorrowed = Number(vaultOverview?.totalBorrowed)
-  const borrowedVal = hasVaultOverview && Number.isFinite(rawBorrowed) ? rawBorrowed : safeTvlRaw * (utilizationPct / 100)
+  const parsedSupplyApy = parseMetricNumber(vaultOverview?.supplyApy)
+  const hasSupplyApy = parsedSupplyApy !== null || pool.apyAvailable === true
+  const supplyApy = parsedSupplyApy ?? safeApy
 
-  const totalSuppliedUsd = hasVaultOverview ? (suppliedVal >= 1_000_000
-    ? `$${(suppliedVal / 1_000_000).toFixed(2)}M`
-    : `$${suppliedVal.toFixed(0)}`) : pool.tvl
-  const totalBorrowedUsd = borrowedVal >= 1_000_000
-    ? `$${(borrowedVal / 1_000_000).toFixed(2)}M`
-    : `$${borrowedVal.toFixed(0)}`
-  const rawSupplyApy = Number(vaultOverview?.supplyApy)
-  const supplyApy = hasVaultOverview && Number.isFinite(rawSupplyApy) ? rawSupplyApy : safeApy
-  const rawAvg90 = Number(vaultOverview?.supplyApy90dAvg)
-  const avgApy90d = hasVaultOverview && Number.isFinite(rawAvg90) ? rawAvg90 : supplyApy
+  const parsedAvg90 = parseMetricNumber(vaultOverview?.supplyApy90dAvg)
+  const hasAvg90 = parsedAvg90 !== null || hasSupplyApy
+  const avgApy90d = parsedAvg90 ?? supplyApy
 
   // Chart data
   const chartData = useMemo(() => {
@@ -653,27 +656,28 @@ export function PoolDetailsView({
 
     if (!isConnected || !publicKey || !networkUrl || !networkPassphrase) {
       setTxState('error')
-      setTxMessage('Connect your Freighter wallet first.')
+      setTxMessage('Connect your wallet first.')
       return
     }
 
     if (!isTestnet) {
       setTxState('error')
-      setTxMessage('Switch Freighter to Testnet to continue.')
+      setTxMessage('Switch your wallet to Stellar Testnet to continue.')
       return
     }
 
     try {
       setTxState('signing')
+      const backendAmounts = toBackendDepositAmounts(pool, amount, secondaryAmount || 0)
       const result = await executeApiPoolTransaction({
         publicKey,
-        signTransactionFn: signTransaction,
+        signTransactionFn: signWithConnectedWallet,
         params: {
           poolId: pool.id,
           action: 'DEPOSIT',
-          amountA: amount,
-          amountB: secondaryAmount || 0,
-          shareAmount: amount,
+          amountA: backendAmounts.amountA,
+          amountB: backendAmounts.amountB,
+          shareAmount: 0,
           slippageBps: 50,
           userAddress: publicKey,
         },
@@ -715,7 +719,7 @@ export function PoolDetailsView({
       }
       const result = await executeApiPoolTransaction({
         publicKey,
-        signTransactionFn: signTransaction,
+        signTransactionFn: signWithConnectedWallet,
         params: {
           poolId: pool.id,
           action: 'WITHDRAW',
@@ -766,8 +770,22 @@ export function PoolDetailsView({
             <div>
               <div className="flex items-center gap-2.5">
                 <h1 className="text-xl font-bold text-white sm:text-2xl">
-                  {pool.protocol} {pool.asset} Prime
+                  {pairLabel}
                 </h1>
+                <span className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 text-xs font-medium text-[#D7DEE8]">
+                  {pool.protocol}
+                </span>
+                {pool.dataStatus && (
+                  <span className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium ${
+                    pool.dataStatus === 'fresh'
+                      ? 'border-[#35D49A]/25 bg-[#35D49A]/10 text-[#35D49A]'
+                      : pool.dataStatus === 'stale'
+                        ? 'border-[#F2C12E]/25 bg-[#F2C12E]/10 text-[#F2C12E]'
+                        : 'border-white/[0.08] bg-white/[0.04] text-[#98A6B7]'
+                  }`}>
+                    {pool.dataStatus === 'missing_price' ? 'Unpriced' : pool.dataStatus}
+                  </span>
+                )}
                 {riskState.status === 'success' ? (
                   <span className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 text-xs font-semibold text-[#F2C12E]">
                     {riskState.data.riskLevel === 'MEDIUM'
@@ -822,7 +840,7 @@ export function PoolDetailsView({
         >
           My Position
           {visiblePositions.length > 0 && (
-            <span className="ml-2 rounded-full bg-[#16A34A]/20 px-2 py-0.5 text-xs font-bold text-[#16A34A]">
+            <span className="ml-2 rounded-full bg-[#35D49A]/20 px-2 py-0.5 text-xs font-bold text-[#35D49A]">
               {visiblePositions.length}
             </span>
           )}
@@ -835,30 +853,30 @@ export function PoolDetailsView({
       {/* ── Stat Cards Strip (Vault Overview vs My Position) ── */}
       {activePageTab === 'overview' ? (
         <div className="mb-8 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
             <p className="font-mono text-xl font-extrabold text-white sm:text-2xl">{totalSuppliedUsd}</p>
             <p className="mt-1 text-xs text-[#9CA3AF]">Total Supplied</p>
           </div>
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
-            <p className="font-mono text-xl font-extrabold text-white sm:text-2xl">{totalBorrowedUsd}</p>
-            <p className="mt-1 text-xs text-[#9CA3AF]">Total Borrowed</p>
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
+            <p className="font-mono text-xl font-extrabold text-white sm:text-2xl">{volume24hDisplay}</p>
+            <p className="mt-1 text-xs text-[#9CA3AF]">24h Volume</p>
           </div>
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
-            <p className="font-mono text-xl font-extrabold text-white sm:text-2xl">{utilizationPct.toFixed(2)}%</p>
-            <p className="mt-1 text-xs text-[#9CA3AF]">Utilization</p>
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
+            <p className="font-mono text-xl font-extrabold text-white sm:text-2xl">{feeDisplay}</p>
+            <p className="mt-1 text-xs text-[#9CA3AF]">Swap Fee</p>
           </div>
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
-            <p className="font-mono text-xl font-extrabold text-[#16A34A] sm:text-2xl">{supplyApy.toFixed(2)}%</p>
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
+            <p className="font-mono text-xl font-extrabold text-[#35D49A] sm:text-2xl">{hasSupplyApy ? `${supplyApy.toFixed(2)}%` : '--'}</p>
             <p className="mt-1 text-xs text-[#9CA3AF]">Supply APY</p>
           </div>
-          <div className="col-span-2 sm:col-span-1 rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
-            <p className="font-mono text-xl font-extrabold text-[#16A34A] sm:text-2xl">{avgApy90d.toFixed(2)}%</p>
+          <div className="col-span-2 sm:col-span-1 rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
+            <p className="font-mono text-xl font-extrabold text-[#35D49A] sm:text-2xl">{hasAvg90 ? `${avgApy90d.toFixed(2)}%` : '--'}</p>
             <p className="mt-1 text-xs text-[#9CA3AF]">Supply APY (90D Avg)</p>
           </div>
         </div>
       ) : (
         <div className="mb-8 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
             <p className="font-mono flex h-8 items-center text-xl font-extrabold text-white sm:text-2xl">
               {hasPositionValue
                 ? `$${suppliedUsdValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -866,14 +884,14 @@ export function PoolDetailsView({
             </p>
             <p className="mt-1 text-xs text-[#9CA3AF]">Position Value</p>
           </div>
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
             <p className="font-mono text-xl font-extrabold text-white sm:text-2xl">
               {displayedShares.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
               <span className="ml-1 text-xs font-normal text-[#9CA3AF]">{pool.asset}</span>
             </p>
             <p className="mt-1 text-xs text-[#9CA3AF]">Staked Shares</p>
           </div>
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
             <p className={`font-mono flex h-8 items-center text-xl font-extrabold sm:text-2xl ${hasPositionPnl ? pnlTextColor(safeEarnedUsd) : 'text-[#98A6B7]'}`}>
               {hasPositionPnl
                 ? formatSignedCurrency(safeEarnedUsd, 4)
@@ -881,15 +899,15 @@ export function PoolDetailsView({
             </p>
             <p className="mt-1 text-xs text-[#9CA3AF]">Interest Earned</p>
           </div>
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
-            <p className="font-mono flex h-8 items-center text-xl font-extrabold text-[#16A34A] sm:text-2xl">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
+            <p className="font-mono flex h-8 items-center text-xl font-extrabold text-[#35D49A] sm:text-2xl">
               {hasPositionValue
                 ? `+$${(suppliedUsdValue * (supplyApy / 100) / 365).toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`
                 : <MetricValueFallback loading={positionMetricsLoading} />}
             </p>
             <p className="mt-1 text-xs text-[#9CA3AF]">Daily Interest</p>
           </div>
-          <div className="col-span-2 sm:col-span-1 rounded-2xl border border-white/[0.08] bg-[#111119] p-5">
+          <div className="col-span-2 sm:col-span-1 rounded-2xl border border-white/[0.08] bg-[#0C1118] p-5">
             <p className="font-mono text-xl font-extrabold text-[#F2C12E] sm:text-2xl">{supplyApy.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%</p>
             <p className="mt-1 text-xs text-[#9CA3AF]">Current APY</p>
           </div>
@@ -903,13 +921,13 @@ export function PoolDetailsView({
           {activePageTab === 'overview' ? (
             <>
               {/* Vault profile and on-chain voting */}
-              <div className="rounded-2xl border border-[#F2C12E]/30 bg-[#161622] p-6 shadow-lg">
+              <div className="rounded-2xl border border-[#F2C12E]/30 bg-[#101722] p-6 shadow-lg">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-bold text-white">Vault Profile & On-Chain Votes</h2>
                       {riskState.status === 'success' ? (
-                        <span className="rounded-md bg-[#16A34A]/20 px-2.5 py-0.5 text-xs font-bold text-[#16A34A]">
+                        <span className="rounded-md bg-[#35D49A]/20 px-2.5 py-0.5 text-xs font-bold text-[#35D49A]">
                           {riskState.data.compositeScore}/100 · {riskState.data.riskLevel}
                         </span>
                       ) : (
@@ -933,8 +951,8 @@ export function PoolDetailsView({
                       onClick={() => handleTrustVote(true)}
                       className={`flex h-10 items-center gap-2 rounded-lg border px-3.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
                         userVote === 'up'
-                          ? 'border-[#16A34A] bg-[#16A34A]/20 text-[#16A34A]'
-                          : 'border-white/[0.12] bg-white/[0.06] text-[#F0F0F0] hover:border-[#16A34A]/40 hover:bg-[#16A34A]/10 hover:text-[#16A34A]'
+                          ? 'border-[#35D49A] bg-[#35D49A]/20 text-[#35D49A]'
+                          : 'border-white/[0.12] bg-white/[0.06] text-[#F0F0F0] hover:border-[#35D49A]/40 hover:bg-[#35D49A]/10 hover:text-[#35D49A]'
                       }`}
                     >
                       <ThumbsUp className="size-4" aria-hidden="true" />
@@ -987,7 +1005,7 @@ export function PoolDetailsView({
                         ? 'border-red-400/30 bg-red-400/10 text-red-300'
                         : voteNotice.type === 'info'
                         ? 'border-blue-400/30 bg-blue-400/10 text-blue-300'
-                        : 'border-[#16A34A]/30 bg-[#16A34A]/10 text-[#16A34A]'
+                        : 'border-[#35D49A]/30 bg-[#35D49A]/10 text-[#35D49A]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -999,7 +1017,7 @@ export function PoolDetailsView({
                           rel="noopener noreferrer"
                           className="shrink-0 underline hover:opacity-80"
                         >
-                          View TX ↗
+                          View TX
                         </a>
                       )}
                     </div>
@@ -1008,7 +1026,7 @@ export function PoolDetailsView({
               </div>
 
               {/* Performance History / APY Chart Card */}
-              <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-6">
+              <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-6">
                 <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-4">
                     <button
@@ -1057,7 +1075,7 @@ export function PoolDetailsView({
               </div>
 
               {/* Pool Risk Telemetry Card */}
-              <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-6">
+              <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-6">
                 {riskState.status === 'loading' || riskState.status === 'idle' ? (
                   <div className="animate-pulse space-y-4">
                     <div className="h-4 w-1/3 rounded-full bg-white/[0.08]" />
@@ -1069,7 +1087,7 @@ export function PoolDetailsView({
                   <div>
                     <div className="mb-6 flex items-center justify-between">
                       <span className="text-sm text-[#9CA3AF]">Health Score</span>
-                      <span className="font-mono text-xl font-bold text-[#16A34A]">{riskState.data.compositeScore} / 100</span>
+                      <span className="font-mono text-xl font-bold text-[#35D49A]">{riskState.data.compositeScore} / 100</span>
                     </div>
                     <div className="grid grid-cols-2 gap-6 sm:grid-cols-4">
                       {[
@@ -1088,7 +1106,7 @@ export function PoolDetailsView({
                               className="h-full rounded-full transition-all duration-500"
                               style={{
                                 width: `${metric.score}%`,
-                                backgroundColor: metric.score > 70 ? '#16A34A' : metric.score > 40 ? '#F2C12E' : '#ef4444'
+                                backgroundColor: metric.score > 70 ? '#35D49A' : metric.score > 40 ? '#F2C12E' : '#ef4444'
                               }}
                             />
                           </div>
@@ -1103,24 +1121,21 @@ export function PoolDetailsView({
             /* Left Column: My Position View (Matching Screenshot 2) */
             <div className="space-y-6">
               {suppliedAmount === 0 ? (
-                <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-12 text-center">
+                <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-12 text-center">
                   <p className="text-base font-semibold text-white">No active position in this vault</p>
                   <p className="mt-1 text-sm text-[#9CA3AF]">Use the deposit panel on the right to start earning {safeApy.toFixed(2)}% APY.</p>
                   <button
                     onClick={() => setActionTab('deposit')}
-                    className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#F2C12E] px-6 py-3 text-xs font-black uppercase tracking-wider text-[#0D0D12] transition hover:bg-[#e0b429]"
+                    className="mt-6 inline-flex items-center rounded-xl bg-[#F2C12E] px-6 py-3 text-xs font-black uppercase tracking-wider text-[#0D0D12] transition hover:bg-[#e0b429]"
                     type="button"
                   >
-                    <span>Deposit Now</span>
-                    <svg className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth={3.5} viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
-                    </svg>
+                    Deposit Now
                   </button>
                 </div>
               ) : (
                 <div className="space-y-6">
                   {/* Performance Chart */}
-                  <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-6">
+                  <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-6">
                     <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
                       <div className="flex items-center gap-5" role="tablist" aria-label="Position chart metric">
                         {([
@@ -1170,7 +1185,7 @@ export function PoolDetailsView({
                   </div>
 
                   {/* Transaction History Section (Matched with user screenshot & /history API) */}
-                  <div className="rounded-2xl border border-white/[0.08] bg-[#111119] p-6 space-y-6">
+                  <div className="rounded-2xl border border-white/[0.08] bg-[#0C1118] p-6 space-y-6">
                     <div className="flex items-center justify-between">
                       <h3 className="text-xl font-bold text-white">Transaction History</h3>
                       {historyLoading && (
@@ -1330,8 +1345,53 @@ export function PoolDetailsView({
           )}
         </div>
 
-        {/* Right Column: Unified Deposit & Withdraw Widget Box (Matching Screenshot 1) */}
-        <div className="sticky top-24 rounded-2xl border border-white/[0.10] bg-[#111119] p-6 shadow-2xl">
+        {/* Right Column: Unified Deposit & Withdraw Widget Box */}
+        <div className="sticky top-24 rounded-2xl border border-white/[0.10] bg-[#0C1118] p-6 shadow-2xl">
+          {!depositSupported ? (
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-2 rounded-lg border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-3 py-1 text-xs font-semibold text-[#93C5FD]">
+                {pool.protocol} · Analytics Live
+              </div>
+              <h3 className="text-base font-bold text-white">Direct deposit coming for {pool.protocol}</h3>
+              <p className="text-xs leading-relaxed text-[#9CA3AF]">
+                Terminal8 indexes live reserves, TVL, APY, and health indicators for {pool.protocol} pools on Stellar Testnet. Direct on-chain deposit and withdrawal XDR building is currently enabled for <strong className="text-white">Stellar Classic</strong> pools.
+              </p>
+              <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#101722] p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#9CA3AF]">Protocol</span>
+                  <span className="font-medium text-white">{pool.protocol}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#9CA3AF]">Swap Fee</span>
+                  <span className="font-mono text-white">{feeDisplay}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#9CA3AF]">Metrics Source</span>
+                  <span className="font-mono text-white">{pool.metricsSource ?? 'live'}</span>
+                </div>
+              </div>
+              <div className="flex flex-col gap-2 pt-1">
+                {pool.contractId && (
+                  <a
+                    className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.04] px-4 text-xs font-semibold text-white transition hover:border-[#F2C12E]/40 hover:text-[#F2C12E]"
+                    href={`https://stellar.expert/explorer/testnet/contract/${encodeURIComponent(pool.contractId)}`}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    Inspect Contract on Stellar Expert
+                  </a>
+                )}
+                <button
+                  className="h-10 w-full rounded-xl bg-[#F2C12E] px-4 text-xs font-bold text-[#0D0D12] transition hover:bg-[#FDE047]"
+                  onClick={onBack}
+                  type="button"
+                >
+                  Browse Classic Deposit Pools
+                </button>
+              </div>
+            </div>
+          ) : (
+          <>
           {/* Action Tabs: Deposit | Withdraw */}
           <div className="mb-5 flex border-b border-white/[0.08]">
             <button
@@ -1376,10 +1436,9 @@ export function PoolDetailsView({
               {isLP && <DepositModeToggle mode={depositMode} onChange={setDepositMode} />}
               <div className="mb-3 flex items-center justify-between text-xs">
                 <span className="font-medium text-[#9CA3AF]">You Deposit</span>
-                <span className="font-mono text-[#9CA3AF]">--</span>
               </div>
 
-              <div className="rounded-2xl border border-white/[0.08] bg-[#161622] p-4">
+              <div className="rounded-2xl border border-white/[0.08] bg-[#101722] p-4">
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-2.5">
                     <TokenAvatar code={pool.asset} size="md" />
@@ -1442,8 +1501,8 @@ export function PoolDetailsView({
 
               {!isTestnet && isConnected && (
                 <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#F2C12E]/25 bg-[#F2C12E]/10 p-3 text-xs text-[#F2C12E]">
-                  <span>⚠</span>
-                  <span>Switch Freighter to <strong>Testnet</strong> to run transactions.</span>
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <span>Switch your wallet to <strong>Testnet</strong> to run transactions.</span>
                 </div>
               )}
 
@@ -1459,7 +1518,7 @@ export function PoolDetailsView({
                 {!isConnected
                   ? 'Connect Wallet'
                   : txState === 'signing'
-                    ? 'Waiting for Freighter…'
+                    ? 'Waiting for wallet…'
                     : `Deposit ${amount > 0 ? amount : ''} ${pool.asset}`}
               </button>
 
@@ -1478,10 +1537,9 @@ export function PoolDetailsView({
             <>
               <div className="mb-3 flex items-center justify-between text-xs">
                 <span className="font-medium text-[#9CA3AF]">You Withdraw</span>
-                <span className="font-mono text-[#9CA3AF]">--</span>
               </div>
 
-              <div className="rounded-2xl border border-white/[0.08] bg-[#161622] p-4">
+              <div className="rounded-2xl border border-white/[0.08] bg-[#101722] p-4">
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-2.5">
                     <TokenAvatar code={pool.asset} size="md" />
@@ -1535,8 +1593,8 @@ export function PoolDetailsView({
 
               {!isTestnet && isConnected && (
                 <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#F2C12E]/25 bg-[#F2C12E]/10 p-3 text-xs text-[#F2C12E]">
-                  <span>⚠</span>
-                  <span>Switch Freighter to <strong>Testnet</strong> to run transactions.</span>
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <span>Switch your wallet to <strong>Testnet</strong> to run transactions.</span>
                 </div>
               )}
 
@@ -1552,7 +1610,7 @@ export function PoolDetailsView({
                 {!isConnected
                   ? 'Connect Wallet'
                   : withdrawTxState === 'signing'
-                    ? 'Waiting for Freighter…'
+                    ? 'Waiting for wallet…'
                     : `Withdraw ${withdrawAmount > 0 ? withdrawAmount : ''} ${pool.asset}`}
               </button>
 
@@ -1570,6 +1628,8 @@ export function PoolDetailsView({
                 />
               )}
             </>
+          )}
+          </>
           )}
         </div>
       </div>

@@ -3,7 +3,7 @@ import type { DeFiPool, LocalPosition } from '../../types/stellar'
 import { executeApiPoolTransaction, getOnChainLpShares } from '../../services/terminal8Api'
 import { availableCommands, runCommand, type CommandContext, type TerminalLine } from './commandRegistry'
 
-vi.mock('@stellar/freighter-api', () => ({ signTransaction: vi.fn() }))
+vi.mock('../../services/walletSigner', () => ({ signWithConnectedWallet: vi.fn() }))
 vi.mock('../../services/terminal8Api', () => ({
   executeApiPoolTransaction: vi.fn(),
   getOnChainLpShares: vi.fn(),

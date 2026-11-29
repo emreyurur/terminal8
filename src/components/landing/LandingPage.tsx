@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
-import { ArrowDown, ArrowDownLeft, ArrowRight, ArrowUpRight, Bell, Check, ChevronRight, CircleHelp, Command, Layers3, Menu, Minus, Plus, ShieldCheck, Terminal, Wallet, X } from 'lucide-react'
+import { ArrowDown, ArrowDownLeft, ArrowRight, ArrowUpRight, Bell, Check, ChevronRight, CircleHelp, Command, KeyRound, Layers3, Lock, Menu, Minus, Plus, Terminal, Wallet, X } from 'lucide-react'
 import { BrandWordmark } from '../BrandWordmark'
 import heroImage from '../../assets/eight-studio.webp'
 import xlmLogo from '../../assets/xlm.svg'
@@ -20,11 +20,11 @@ const sections = [
 ]
 
 const questions = [
-  { question: 'What is Terminal8?', answer: 'Terminal8 is a non-custodial DeFi interface on Stellar. You can explore liquidity pools, deposit one or both assets, manage your positions, and set market alerts in one place. The current application runs on Stellar Testnet.' },
-  { question: 'Do I need both assets to enter a pool?', answer: 'No. You can supply both assets or choose the single-asset deposit flow. With a single asset, the app prepares the swap and liquidity deposit for you to review and approve in your wallet. Available routes depend on the selected pool.' },
+  { question: 'What is Terminal8?', answer: 'Terminal8 is a non-custodial DeFi interface on Stellar. You can discover live liquidity pools across Stellar Classic, Aquarius, and Soroswap, complete a short risk assessment for personalized recommendations, deposit into Classic pools, manage positions, and configure alerts in one place. The current application runs on Stellar Testnet.' },
+  { question: 'Do I need both assets to enter a pool?', answer: 'No. You can supply both assets or choose the single-asset deposit flow on supported Stellar Classic pools. With a single asset, the app prepares the swap and liquidity deposit for you to review and approve in your wallet.' },
   { question: 'Who controls my funds?', answer: 'You keep control of your wallet and approve on-chain transactions. Terminal8 does not ask for your seed phrase or private keys. After a deposit, your liquidity is subject to the pool and its underlying protocol.' },
-  { question: 'Which wallets can I connect?', answer: 'The wallet selector supports Freighter, xBull, LOBSTR, and Albedo. Transaction-signing support can vary by flow; the current deposit, withdrawal, and voting flows use Freighter. Connect to Stellar Testnet for the current app.' },
-  { question: 'What do APY and trust scores mean?', answer: 'APY is an estimate based on available pool data, not a guaranteed return. Trust scores and pool profiles provide context for comparing pools. Community votes are separate on-chain signals from eligible position holders. None of these remove liquidity, market, or smart contract risk.' },
+  { question: 'Which wallets can I connect?', answer: 'The wallet selector supports Freighter, xBull, LOBSTR, and Albedo via Stellar Wallets Kit. Authentication, deposits, withdrawals, and on-chain voting sign through your connected Testnet wallet.' },
+  { question: 'What do APY, health scores, and risk recommendations mean?', answer: 'APY is estimated from observed 24h swap volume and pool liquidity, not a guaranteed return. Health scores and risk assessments provide informational context based on your selected preferences and do not constitute financial advice.' },
   { question: 'Can I withdraw my position?', answer: 'Open your position, choose Withdraw, and review the transaction in your wallet. The amount you receive depends on your pool shares, current reserves, and execution conditions. You can also initiate supported withdrawals from the in-app terminal.' },
 ]
 
@@ -109,7 +109,7 @@ export function LandingPage({ onLaunch, onOpenDocs }: LandingPageProps) {
               <div><h2 id="product-title">A clearer view.<br />A more considered move.</h2><p>From finding a pool to managing your position, Terminal8 brings the details that matter into focus.</p></div>
             </div>
             <div className="landing-product-grid">
-              <article><span className="landing-feature-icon feature-blue"><Layers3 size={22} /></span><h3>Find your angle.</h3><p>Compare liquidity, APY, and pool profiles. Read the signals before you commit.</p><a href="/app" onClick={(event) => followRoute(event, onLaunch)}>Explore pools <ArrowUpRight size={17} /></a></article>
+              <article><span className="landing-feature-icon feature-blue"><Layers3 size={22} /></span><h3>Find your angle.</h3><p>Filter and sort live Classic, Aquarius, and Soroswap pools by TVL, APY, and health score — or match pools to your risk profile.</p><a href="/app" onClick={(event) => followRoute(event, onLaunch)}>Explore pools <ArrowUpRight size={17} /></a></article>
               <article><span className="landing-feature-icon feature-yellow"><ArrowDownLeft size={24} /></span><h3>Make your move.</h3><p>Supply a pair or start with one asset. Review the details and approve from your wallet.</p><a href="#how-it-works">See how it works <ArrowDown size={17} /></a></article>
               <article><span className="landing-feature-icon feature-green"><Bell size={22} /></span><h3>Stay in the picture.</h3><p>Track positions, check performance, and set alerts around the pools you care about.</p><a href="/app" onClick={(event) => followRoute(event, onLaunch)}>Open your dashboard <ArrowUpRight size={17} /></a></article>
             </div>
@@ -122,7 +122,7 @@ export function LandingPage({ onLaunch, onOpenDocs }: LandingPageProps) {
             <div className="landing-steps">
               <article><div className="landing-step-top"><span className="landing-ball-number ball-yellow">1</span><ArrowRight size={22} /></div><h3>Connect your wallet.</h3><p>Choose a supported Stellar wallet. Your keys stay with you.</p><div className="landing-step-detail"><Wallet size={18} /><span>Wallet-connected session</span></div></article>
               <article><div className="landing-step-top"><span className="landing-ball-number ball-blue">2</span><ArrowRight size={22} /></div><h3>Choose your pool.</h3><p>Review the pair, its liquidity, and risk signals. Select one or both assets to deposit.</p><div className="landing-step-detail"><span className="landing-token-pair"><img src={xlmLogo} alt="XLM" /><img src={usdcLogo} alt="USDC" /></span><span>One asset or a pair</span></div></article>
-              <article><div className="landing-step-top"><span className="landing-ball-number ball-red">3</span><Check size={22} /></div><h3>Review. Sign. Manage.</h3><p>Approve the transaction, follow it on the explorer, and manage your position in the app.</p><div className="landing-step-detail"><ShieldCheck size={18} /><span>You approve every move</span></div></article>
+              <article><div className="landing-step-top"><span className="landing-ball-number ball-red">3</span><Check size={22} /></div><h3>Review. Sign. Manage.</h3><p>Approve the transaction, follow it on the explorer, and manage your position in the app.</p><div className="landing-step-detail"><Lock size={17} /><span>You approve every move</span></div></article>
             </div>
             <div className="landing-workflow-note"><span><CircleHelp size={16} /> Start on Testnet with test assets.</span><a className="landing-text-link" href="/docs" onClick={(event) => followRoute(event, onOpenDocs)}>Read the getting-started guide <ArrowUpRight size={16} /></a></div>
           </div>
@@ -154,9 +154,9 @@ export function LandingPage({ onLaunch, onOpenDocs }: LandingPageProps) {
         <section className="landing-ecosystem landing-light" id="ecosystem" aria-labelledby="ecosystem-title">
           <div className="landing-wrap">
             <div className="landing-section-heading"><p className="landing-eyebrow">03 / ROOTED IN STELLAR</p><div><h2 id="ecosystem-title">Familiar wallets.<br />A connected experience.</h2><p>Built around Stellar assets, on-chain liquidity, and wallet-signed transactions.</p></div></div>
-            <div className="landing-network-row"><div><img src={xlmLogo} alt="" /><span>Stellar</span><small>THE NETWORK</small></div><div><Layers3 size={28} /><span>Soroban</span><small>SMART CONTRACTS</small></div><div><ShieldCheck size={28} /><span>Your wallet</span><small>YOUR APPROVAL</small></div></div>
+            <div className="landing-network-row"><div><img src={xlmLogo} alt="" /><span>Stellar</span><small>THE NETWORK</small></div><div><Layers3 size={28} /><span>Soroban</span><small>SMART CONTRACTS</small></div><div><KeyRound size={26} /><span>Your wallet</span><small>YOUR APPROVAL</small></div></div>
             <div className="landing-wallet-row"><p>CONNECT WITH</p><div>{[{ name: 'Freighter', image: freighterLogo }, { name: 'xBull', image: xbullLogo }, { name: 'LOBSTR', image: lobstrLogo }, { name: 'Albedo', image: albedoLogo }].map((wallet) => <span key={wallet.name}><img loading="lazy" src={wallet.image} alt="" />{wallet.name}</span>)}</div></div>
-            <p className="landing-wallet-note">Freighter is used for the current transaction-signing flows. More details in the <a href="#faq">FAQ</a>.</p>
+            <p className="landing-wallet-note">Connect on Stellar Testnet with any supported wallet. More details in the <a href="#faq">FAQ</a>.</p>
           </div>
         </section>
 

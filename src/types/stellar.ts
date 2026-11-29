@@ -59,6 +59,14 @@ export type RouteHop = {
 
 export type RiskProfile = 'Conservative' | 'Moderate' | 'Aggressive'
 
+export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH'
+
+export type PoolProtocol = 'classic' | 'aquarius' | 'soroswap'
+
+export type PoolDataStatus = 'fresh' | 'stale' | 'missing_price' | 'incomplete'
+
+export type ReserveDataStatus = 'fresh' | 'stale'
+
 export type PoolReputation = {
   liquidity: number
   age: number
@@ -87,19 +95,38 @@ export type LocalPosition = {
 export type DeFiPool = {
   id: string
   protocol: string
+  protocolKey?: PoolProtocol
+  network?: string
+  sourcePoolId?: string
   category: 'Lending' | 'AMM LP' | 'AMM Rewards'
   asset: string
   secondaryAsset?: string
+  assetAIssuer?: string | null
+  assetBIssuer?: string | null
+  assetAContractId?: string | null
+  assetBContractId?: string | null
+  /** True when UI display order swaps backend assetA/assetB (so deposit amounts are re-aligned before sending). */
+  assetsSwapped?: boolean
   apy: number
+  rewardApy?: number | null
   tvl: string
   tvlRaw: number
   utilization?: number
   volume24h?: string
+  volume24hUsd?: number | null
   feeBp?: number
   reserveA?: number
   reserveB?: number
+  totalTrustlines?: number | null
   trustScore?: number
   compositeScore?: number
+  healthScore?: number | null
+  dataStatus?: PoolDataStatus
+  reserveDataStatus?: ReserveDataStatus
+  metricsSource?: string | null
+  metricsObservedAt?: string | null
+  lastSyncedAt?: string
+  depositSupported?: boolean
   apyAvailable?: boolean
   depositsAvailable?: boolean
   riskDataAvailable?: boolean

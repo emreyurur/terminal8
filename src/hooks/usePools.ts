@@ -1,28 +1,34 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  API_BASE,
-  HORIZON_URL,
-  fetchPoolDashboard,
-  fetchPoolRisk,
+  fetchPoolsCatalog,
+  type ApiPoolResponse,
+  type ListPoolsQuery,
   type PoolDashboardResponse,
   type PoolRiskResponse,
 } from '../services/terminal8Api'
-import type { DeFiPool, PoolReputation, RiskProfile } from '../types/stellar'
+import type {
+  DeFiPool,
+  PoolDataStatus,
+  PoolProtocol,
+  PoolReputation,
+  ReserveDataStatus,
+  RiskProfile,
+} from '../types/stellar'
 
-export interface ApiPool {
-  id: string
-  feeBp: number
-  type: string
-  totalShares: number | string
-  assetACode: string
-  assetAIssuer: string | null
-  reserveA: number | string
-  assetBCode: string
-  assetBIssuer: string | null
-  reserveB: number | string
-  totalTrustlines: number
-  lastSyncedAt: string
-  isActive: boolean
+export type ApiPool = ApiPoolResponse
+
+function normalizeProtocol(protocol?: string): PoolProtocol {
+  const normalized = String(protocol ?? 'classic').toLowerCase()
+  if (normalized === 'aquarius') return 'aquarius'
+  if (normalized === 'soroswap') return 'soroswap'
+  return 'classic'
+}
+
+export function formatProtocolLabel(protocol?: string): string {
+  const key = normalizeProtocol(protocol)
+  if (key === 'aquarius') return 'Aquarius AMM'
+  if (key === 'soroswap') return 'Soroswap AMM'
+  return 'Stellar Classic'
 }
 
 function mapRiskToReputation(risk?: PoolRiskResponse): PoolReputation {
@@ -41,13 +47,26 @@ function mapRiskLevel(level?: string): RiskProfile {
   return 'Moderate'
 }
 
-function formatUsdCompact(value: number): string {
+function deriveRiskProfileFromHealth(healthScore: number | null, depositsAvailable: boolean): RiskProfile {
+  if (healthScore === null) return 'Moderate'
+  if (healthScore >= 67 && depositsAvailable) return 'Conservative'
+  if (healthScore <= 33 || !depositsAvailable) return 'Aggressive'
+  return 'Moderate'
+}
+
+export function formatUsdCompact(value: number): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     notation: value >= 1_000 ? 'compact' : 'standard',
     maximumFractionDigits: value >= 1_000 ? 2 : 0,
   }).format(value)
+}
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
 }
 
 function isXlmPool(pool: ApiPool): boolean {
@@ -62,92 +81,138 @@ export function prioritizeXlmPool(pools: ApiPool[], limit: number): ApiPool[] {
   return xlmPool ? [xlmPool, ...limited.slice(0, Math.max(0, limit - 1))] : limited
 }
 
-const testnetPoolChecks = new Map<string, Promise<boolean>>()
-
-function isTestnetPool(poolId: string): Promise<boolean> {
-  const existing = testnetPoolChecks.get(poolId)
-  if (existing) return existing
-
-  const check = fetch(`${HORIZON_URL}/liquidity_pools/${encodeURIComponent(poolId)}`)
-    .then((response) => response.ok)
-    .catch(() => false)
-  testnetPoolChecks.set(poolId, check)
-  return check
-}
-
-async function keepTestnetPools(pools: ApiPool[]): Promise<ApiPool[]> {
-  const checks = await Promise.allSettled(pools.map(async (pool) => {
-    return await isTestnetPool(pool.id) ? pool : null
-  }))
-
-  return checks.flatMap((result) => (
-    result.status === 'fulfilled' && result.value ? [result.value] : []
-  ))
-}
-
 export function mapApiPoolToDeFiPool(
   pool: ApiPool,
   metrics: { risk?: PoolRiskResponse; dashboard?: PoolDashboardResponse } = {},
 ): DeFiPool {
-  const supplied = Number(metrics.dashboard?.vaultOverview?.totalSupplied)
-  const depositsAvailable = Number.isFinite(supplied)
-  const dashboardApy = Number(metrics.dashboard?.vaultOverview?.supplyApy)
-  const estimatedApy = Number(metrics.risk?.estimatedApy)
-  const hasDashboardApy = Number.isFinite(dashboardApy)
-  const hasEstimatedApy = Number.isFinite(estimatedApy) && estimatedApy > 0
-  const apyAvailable = hasDashboardApy || hasEstimatedApy
-  const apy = Number.isFinite(dashboardApy)
-    ? dashboardApy
-    : hasEstimatedApy ? estimatedApy : 0
-  const trustScore = Number(metrics.risk?.trustScore)
-  const compositeScore = Number(metrics.risk?.compositeScore)
+  const protocolKey = normalizeProtocol(pool.protocol)
+  const dashboardSupplied = parseFiniteNumber(metrics.dashboard?.vaultOverview?.totalSupplied)
+  const catalogTvlUsd = parseFiniteNumber(pool.tvlUsd)
+  const supplied = dashboardSupplied ?? catalogTvlUsd
+  const depositsAvailable = supplied !== null
+
+  const dashboardApy = parseFiniteNumber(metrics.dashboard?.vaultOverview?.supplyApy)
+  const catalogApyRatio = parseFiniteNumber(pool.estimatedApy)
+  const riskEstimatedApy = parseFiniteNumber(metrics.risk?.estimatedApy)
+
+  let apyAvailable = false
+  let apy = 0
+  if (dashboardApy !== null) {
+    apy = dashboardApy
+    apyAvailable = true
+  } else if (catalogApyRatio !== null) {
+    apy = catalogApyRatio * 100
+    apyAvailable = true
+  } else if (riskEstimatedApy !== null && riskEstimatedApy > 0) {
+    apy = riskEstimatedApy
+    apyAvailable = true
+  }
+
+  const rewardApyRatio = parseFiniteNumber(pool.rewardApy)
+  const rewardApy = rewardApyRatio !== null ? rewardApyRatio * 100 : null
+
+  const volume24hUsd = parseFiniteNumber(pool.volume24hUsd)
+  const trustScore = parseFiniteNumber(metrics.risk?.trustScore)
+  const riskCompositeScore = parseFiniteNumber(metrics.risk?.compositeScore)
+  const catalogHealthScore = parseFiniteNumber(pool.healthScore)
+  const healthScore = riskCompositeScore ?? catalogHealthScore
 
   let assetA = pool.assetACode || 'XLM'
   let assetB = pool.assetBCode || 'USDC'
+  let assetAIssuer = pool.assetAIssuer
+  let assetBIssuer = pool.assetBIssuer
+  let assetAContractId = pool.assetAContractId ?? null
+  let assetBContractId = pool.assetBContractId ?? null
   let reserveA = Number(pool.reserveA) || 0
   let reserveB = Number(pool.reserveB) || 0
+  let assetsSwapped = false
 
   if (assetA === 'XLM' && assetB !== 'USDC' && assetB !== 'EURC' && assetB !== 'XLM') {
     assetA = pool.assetBCode || 'USDC'
     assetB = pool.assetACode || 'XLM'
+    assetAIssuer = pool.assetBIssuer
+    assetBIssuer = pool.assetAIssuer
+    assetAContractId = pool.assetBContractId ?? null
+    assetBContractId = pool.assetAContractId ?? null
     reserveA = Number(pool.reserveB) || 0
     reserveB = Number(pool.reserveA) || 0
+    assetsSwapped = true
   } else if (assetB === 'XLM' && (assetA === 'USDC' || assetA === 'EURC')) {
     assetA = pool.assetBCode
     assetB = pool.assetACode || 'USDC'
+    assetAIssuer = pool.assetBIssuer
+    assetBIssuer = pool.assetAIssuer
+    assetAContractId = pool.assetBContractId ?? null
+    assetBContractId = pool.assetAContractId ?? null
     reserveA = Number(pool.reserveB) || 0
     reserveB = Number(pool.reserveA) || 0
+    assetsSwapped = true
   }
 
   const feeBp = Number.isFinite(Number(pool.feeBp)) ? Number(pool.feeBp) : 30
+  const riskDataAvailable = Boolean(metrics.risk) || healthScore !== null
+  const risk = metrics.risk
+    ? mapRiskLevel(metrics.risk.riskLevel)
+    : deriveRiskProfileFromHealth(healthScore, depositsAvailable)
+
+  const normalizedDataStatus = pool.dataStatus as PoolDataStatus | undefined
+  const normalizedReserveStatus = pool.reserveDataStatus as ReserveDataStatus | undefined
+  const depositSupported = protocolKey === 'classic' && reserveA > 0 && reserveB > 0
 
   return {
     id: pool.id,
-    protocol: 'Soroswap AMM',
+    protocol: formatProtocolLabel(pool.protocol),
+    protocolKey,
+    network: pool.network ?? 'testnet',
+    sourcePoolId: pool.sourcePoolId ?? pool.id,
     category: 'AMM LP',
     asset: assetA,
     secondaryAsset: assetB,
+    assetAIssuer,
+    assetBIssuer,
+    assetAContractId,
+    assetBContractId,
+    assetsSwapped,
     apy,
+    rewardApy,
     apyAvailable,
     tvl: depositsAvailable ? formatUsdCompact(supplied) : '--',
     tvlRaw: depositsAvailable ? supplied : 0,
     depositsAvailable,
-    utilization: Number.isFinite(Number(metrics.dashboard?.vaultOverview?.utilization))
-      ? Number(metrics.dashboard?.vaultOverview?.utilization)
-      : undefined,
-    volume24h: '-',
+    utilization: parseFiniteNumber(metrics.dashboard?.vaultOverview?.utilization) ?? undefined,
+    volume24h: volume24hUsd !== null ? formatUsdCompact(volume24hUsd) : '--',
+    volume24hUsd,
     reserveA,
     reserveB,
+    totalTrustlines: pool.totalTrustlines ?? null,
     reputation: mapRiskToReputation(metrics.risk),
-    risk: mapRiskLevel(metrics.risk?.riskLevel),
-    riskDataAvailable: Boolean(metrics.risk),
-    trustScore: Number.isFinite(trustScore) ? trustScore : undefined,
-    compositeScore: Number.isFinite(compositeScore) ? compositeScore : undefined,
+    risk,
+    riskDataAvailable,
+    trustScore: trustScore ?? undefined,
+    compositeScore: healthScore ?? undefined,
+    healthScore,
+    dataStatus: normalizedDataStatus,
+    reserveDataStatus: normalizedReserveStatus,
+    metricsSource: pool.metricsSource ?? null,
+    metricsObservedAt: pool.metricsObservedAt ?? null,
+    lastSyncedAt: pool.lastSyncedAt,
+    depositSupported,
     method: 'addLiquidity()',
-    rationale: `Add liquidity to the ${assetA} / ${assetB} pool and earn ${(feeBp / 100).toFixed(2)}% swap fees.`,
-    contractId: pool.id,
+    rationale: `Add liquidity to the ${assetA} / ${assetB} pool on ${formatProtocolLabel(pool.protocol)} (${(feeBp / 100).toFixed(2)}% swap fee).`,
+    contractId: pool.sourcePoolId ?? pool.id,
     feeBp,
   }
+}
+
+export function toBackendDepositAmounts(
+  pool: Pick<DeFiPool, 'assetsSwapped'>,
+  primaryAmount: number,
+  secondaryAmount: number,
+): { amountA: number; amountB: number } {
+  if (pool.assetsSwapped) {
+    return { amountA: secondaryAmount, amountB: primaryAmount }
+  }
+  return { amountA: primaryAmount, amountB: secondaryAmount }
 }
 
 export type PoolsState =
@@ -155,89 +220,105 @@ export type PoolsState =
   | { status: 'success'; pools: DeFiPool[] }
   | { status: 'error'; message: string }
 
-export function usePools(publicKey?: string | null): PoolsState {
-  const [state, setState] = useState<PoolsState>({ status: 'loading' })
+export interface PoolCatalogState {
+  status: 'loading' | 'success' | 'error'
+  isFetching: boolean
+  pools: DeFiPool[]
+  total: number
+  page: number
+  limit: number
+  totalPages: number
+  error: string | null
+  refresh: () => void
+}
+
+/**
+ * Server-backed pool discovery catalog hook with SQL filtering, sorting, and pagination
+ * across Classic, Aquarius, and Soroswap pools.
+ */
+export function usePoolCatalog(query: ListPoolsQuery): PoolCatalogState {
+  const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading')
+  const [isFetching, setIsFetching] = useState(true)
+  const [pools, setPools] = useState<DeFiPool[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(query.page ?? 1)
+  const [limit, setLimit] = useState(query.limit ?? 20)
+  const [totalPages, setTotalPages] = useState(1)
+  const [error, setError] = useState<string | null>(null)
+  const [reloadTick, setReloadTick] = useState(0)
+  const requestIdRef = useRef(0)
+
+  const queryKey = JSON.stringify(query)
+
+  const refresh = useCallback(() => {
+    setReloadTick((tick) => tick + 1)
+  }, [])
 
   useEffect(() => {
-    let cancelled = false
+    const parsedQuery = JSON.parse(queryKey) as ListPoolsQuery
+    const requestId = ++requestIdRef.current
     const controller = new AbortController()
 
-    async function fetchPools() {
-      try {
-        const allPoolsUrl = `${API_BASE}api/v1/pools?page=1&limit=50`
-        const recommendedUrl = publicKey
-          ? `${API_BASE}api/v1/pools/recommended/${encodeURIComponent(publicKey)}?page=1&limit=15`
-          : null
-
-        const [listResult, recommendedResult] = await Promise.allSettled([
-          fetch(allPoolsUrl, { headers: { accept: 'application/json' }, signal: controller.signal }),
-          recommendedUrl
-            ? fetch(recommendedUrl, { headers: { accept: 'application/json' }, signal: controller.signal })
-            : Promise.reject(new Error('No connected wallet')),
-        ])
-
-        if (listResult.status === 'rejected' || !listResult.value.ok) {
-          throw new Error('Pool API returned an error')
-        }
-
-        const listJson = await listResult.value.json()
-        const rawList: ApiPool[] = Array.isArray(listJson?.data)
-          ? listJson.data
-          : Array.isArray(listJson) ? listJson : []
-        const recommendedPools: ApiPool[] = []
-
-        if (recommendedResult.status === 'fulfilled' && recommendedResult.value.ok) {
-          const recommendedJson = await recommendedResult.value.json()
-          const recommendedList = Array.isArray(recommendedJson?.data)
-            ? recommendedJson.data
-            : Array.isArray(recommendedJson) ? recommendedJson : []
-          recommendedPools.push(...recommendedList.filter((pool: ApiPool) => pool.isActive !== false))
-        }
-
-        const recommendedIds = new Set(recommendedPools.map((pool) => pool.id))
-        const remainingPools = rawList.filter(
-          (pool) => pool.isActive !== false && !recommendedIds.has(pool.id),
-        )
-        remainingPools.sort((a, b) => {
-          const liquidityA = (Number(a.reserveA) || 0) + (Number(a.reserveB) || 0)
-          const liquidityB = (Number(b.reserveA) || 0) + (Number(b.reserveB) || 0)
-          return liquidityB - liquidityA
-        })
-
-        const candidates = prioritizeXlmPool([...recommendedPools, ...remainingPools], 15)
-        const selectedPools = await keepTestnetPools(candidates)
-        if (candidates.length > 0 && selectedPools.length === 0) {
-          throw new Error('Pool API returned no pools available on Stellar Testnet')
-        }
-        const pools = await Promise.all(selectedPools.map(async (pool) => {
-          const [riskResult, dashboardResult] = await Promise.allSettled([
-            fetchPoolRisk(pool.id, controller.signal),
-            fetchPoolDashboard(pool.id, controller.signal),
-          ])
-
-          return mapApiPoolToDeFiPool(pool, {
-            risk: riskResult.status === 'fulfilled' ? riskResult.value : undefined,
-            dashboard: dashboardResult.status === 'fulfilled' ? dashboardResult.value : undefined,
-          })
-        }))
-
-        if (!cancelled) setState({ status: 'success', pools })
-      } catch (error) {
-        if (!cancelled && !controller.signal.aborted) {
-          setState({
-            status: 'error',
-            message: error instanceof Error ? error.message : 'Failed to load pools',
-          })
-        }
+    queueMicrotask(() => {
+      if (requestId === requestIdRef.current) {
+        setIsFetching(true)
       }
-    }
+    })
 
-    void fetchPools()
+    fetchPoolsCatalog(parsedQuery, controller.signal)
+      .then((res) => {
+        if (requestId !== requestIdRef.current) return
+        const mapped = res.data.filter((pool) => pool.isActive !== false).map((pool) => mapApiPoolToDeFiPool(pool))
+        setPools(mapped)
+        setTotal(res.total)
+        setPage(res.page)
+        setLimit(res.limit)
+        setTotalPages(Math.max(1, res.totalPages))
+        setError(null)
+        setStatus('success')
+      })
+      .catch((err) => {
+        if (requestId !== requestIdRef.current || controller.signal.aborted) return
+        setError(err instanceof Error ? err.message : 'Failed to load pools')
+        setStatus((current) => (current === 'success' ? 'success' : 'error'))
+      })
+      .finally(() => {
+        if (requestId === requestIdRef.current) {
+          setIsFetching(false)
+        }
+      })
+
     return () => {
-      cancelled = true
       controller.abort()
     }
-  }, [publicKey])
+  }, [queryKey, reloadTick])
 
-  return state
+  return {
+    status,
+    isFetching,
+    pools,
+    total,
+    page,
+    limit,
+    totalPages,
+    error,
+    refresh,
+  }
+}
+
+/**
+ * Convenience hook returning top active pools (used by Terminal commands & featured pool lookups).
+ */
+export function usePools(publicKey?: string | null): PoolsState {
+  void publicKey
+  const catalog = usePoolCatalog({
+    limit: 50,
+    page: 1,
+    sortBy: 'tvlUsd',
+    sortOrder: 'desc',
+  })
+
+  if (catalog.status === 'loading') return { status: 'loading' }
+  if (catalog.status === 'error') return { status: 'error', message: catalog.error ?? 'Failed to load pools' }
+  return { status: 'success', pools: catalog.pools }
 }

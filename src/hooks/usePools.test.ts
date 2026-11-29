@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mapApiPoolToDeFiPool, prioritizeXlmPool, type ApiPool } from './usePools'
+import { mapApiPoolToDeFiPool, prioritizeXlmPool, toBackendDepositAmounts, type ApiPool } from './usePools'
 
 function pool(id: string, assetACode: string, assetBCode: string): ApiPool {
   return {
@@ -98,5 +98,64 @@ describe('mapApiPoolToDeFiPool', () => {
 
     expect(mapped.apy).toBe(0)
     expect(mapped.apyAvailable).toBe(false)
+  })
+
+  it('maps live DEL 1 catalog metrics across Classic, Aquarius, and Soroswap pools', () => {
+    const aquariusPool = mapApiPoolToDeFiPool({
+      ...pool('aqua-1', 'BTC', 'XLM'),
+      protocol: 'aquarius',
+      tvlUsd: '250000.50',
+      volume24hUsd: '14500.00',
+      estimatedApy: 0.0625,
+      rewardApy: 0.015,
+      healthScore: 78.4,
+      dataStatus: 'fresh',
+      reserveDataStatus: 'fresh',
+      metricsSource: 'aquarius-api+rpc',
+    })
+
+    expect(aquariusPool.protocol).toBe('Aquarius AMM')
+    expect(aquariusPool.protocolKey).toBe('aquarius')
+    expect(aquariusPool.depositSupported).toBe(false)
+    expect(aquariusPool.apy).toBeCloseTo(6.25, 4)
+    expect(aquariusPool.rewardApy).toBeCloseTo(1.5, 4)
+    expect(aquariusPool.tvlRaw).toBe(250000.5)
+    expect(aquariusPool.tvl).toBe('$250K')
+    expect(aquariusPool.volume24h).toBe('$14.5K')
+    expect(aquariusPool.compositeScore).toBe(78.4)
+    expect(aquariusPool.risk).toBe('Conservative')
+
+    const classicPool = mapApiPoolToDeFiPool({
+      ...pool('classic-1', 'XLM', 'USDC'),
+      protocol: 'classic',
+      tvlUsd: '75157167.39',
+      estimatedApy: 0.000201,
+      healthScore: 73.5,
+      dataStatus: 'fresh',
+    })
+    expect(classicPool.protocol).toBe('Stellar Classic')
+    expect(classicPool.depositSupported).toBe(true)
+    expect(classicPool.apy).toBeCloseTo(0.0201, 4)
+  })
+
+  it('tracks swapped display asset order and restores backend amountA/amountB order for deposits', () => {
+    const swapped = mapApiPoolToDeFiPool({
+      ...pool('usdc-xlm', 'USDC', 'XLM'),
+      protocol: 'classic',
+      reserveA: 500,
+      reserveB: 5000,
+    })
+
+    expect(swapped.asset).toBe('XLM')
+    expect(swapped.secondaryAsset).toBe('USDC')
+    expect(swapped.assetsSwapped).toBe(true)
+    expect(toBackendDepositAmounts(swapped, 100, 10)).toEqual({ amountA: 10, amountB: 100 })
+
+    const unswapped = mapApiPoolToDeFiPool({
+      ...pool('xlm-usdc', 'XLM', 'USDC'),
+      protocol: 'classic',
+    })
+    expect(unswapped.assetsSwapped).toBe(false)
+    expect(toBackendDepositAmounts(unswapped, 100, 10)).toEqual({ amountA: 100, amountB: 10 })
   })
 })

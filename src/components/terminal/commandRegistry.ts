@@ -1,6 +1,7 @@
-import { signTransaction } from '@stellar/freighter-api'
+import { toBackendDepositAmounts } from '../../hooks/usePools'
 import { computeWithdrawShares } from '../../lib/lpShares'
 import { executeApiPoolTransaction, getOnChainLpShares } from '../../services/terminal8Api'
+import { signWithConnectedWallet } from '../../services/walletSigner'
 import type { DeFiPool, LocalPosition } from '../../types/stellar'
 
 export type TerminalLine =
@@ -151,6 +152,10 @@ const commands: Record<string, Handler> = {
       err('Pool not found. Run: pools', emit)
       return
     }
+    if (pool.depositSupported === false || pool.protocolKey === 'aquarius' || pool.protocolKey === 'soroswap') {
+      err(`Direct terminal deposit is currently supported for Stellar Classic pools only (${pool.protocol} is read-only).`, emit)
+      return
+    }
     if (!ctx.publicKey || !ctx.networkPassphrase || ctx.status !== 'CONNECTED') {
       err('Wallet not connected. Use the Connect button in the header.', emit)
       return
@@ -164,14 +169,15 @@ const commands: Record<string, Handler> = {
     log('Review and approve the transaction in your wallet.', emit)
 
     try {
+      const backendAmounts = toBackendDepositAmounts(pool, amountA, amountB)
       const result = await executeApiPoolTransaction({
         publicKey: ctx.publicKey,
-        signTransactionFn: signTransaction,
+        signTransactionFn: signWithConnectedWallet,
         params: {
           poolId: pool.id,
           action: 'DEPOSIT',
-          amountA,
-          amountB,
+          amountA: backendAmounts.amountA,
+          amountB: backendAmounts.amountB,
           shareAmount: 0,
           slippageBps: 50,
           userAddress: ctx.publicKey,
@@ -233,7 +239,7 @@ const commands: Record<string, Handler> = {
       log('Review and approve the transaction in your wallet.', emit)
       const result = await executeApiPoolTransaction({
         publicKey: ctx.publicKey,
-        signTransactionFn: signTransaction,
+        signTransactionFn: signWithConnectedWallet,
         params: {
           poolId: position.poolId,
           action: 'WITHDRAW',

@@ -1,4 +1,3 @@
-import { signTransaction } from '@stellar/freighter-api'
 import {
   Account,
   Address,
@@ -11,13 +10,16 @@ import {
   TransactionBuilder,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
+import { assertTestnetPassphrase, signToString, TESTNET_NETWORK_PASSPHRASE } from './terminal8Api'
+import { signWithConnectedWallet } from './walletSigner'
 
 // Soroban PoolVotingContract deployed address on Stellar Testnet
 export const POOL_VOTING_CONTRACT_ID =
   import.meta.env.VITE_POOL_VOTING_CONTRACT_ID ||
   'CDYRNT2EBC3KJPYMCN3K7YWEIH5LS355TRJ25HPIEZYMAKFXFLM3XMZN'
 
-const SOROBAN_RPC_URL = 'https://soroban-testnet.stellar.org'
+const SOROBAN_RPC_URL =
+  import.meta.env.VITE_SOROBAN_TESTNET_URL || 'https://soroban-testnet.stellar.org'
 
 export interface TrustVoteParams {
   publicKey: string
@@ -57,11 +59,10 @@ export async function fetchOnChainPoolScore(poolId: string): Promise<{ upvotes: 
 
     const operation = contract.call('get_score', poolScVal)
 
-    // Dummy account for simulation read-only invocation
     const dummyAccount = new Account('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF', '0')
     const tx = new TransactionBuilder(dummyAccount, {
       fee: BASE_FEE,
-      networkPassphrase: 'Test SDF Network ; September 2015',
+      networkPassphrase: TESTNET_NETWORK_PASSPHRASE,
     })
       .addOperation(operation)
       .setTimeout(30)
@@ -87,7 +88,7 @@ export async function fetchOnChainPoolScore(poolId: string): Promise<{ upvotes: 
 
 /**
  * Executes the Soroban PoolVotingContract.vote(user, pool, is_upvote) function on-chain.
- * Signs via Freighter and submits directly to Soroban Testnet RPC without falling back.
+ * Enforces Stellar Testnet and signs via the active StellarWalletsKit wallet.
  */
 export async function executeOnChainTrustVote({
   publicKey,
@@ -98,8 +99,9 @@ export async function executeOnChainTrustVote({
   contractId = POOL_VOTING_CONTRACT_ID,
 }: TrustVoteParams): Promise<{ hash: string; status: string; isSoroban: boolean }> {
   if (!publicKey) {
-    throw new Error('Please connect your Freighter wallet first.')
+    throw new Error('Please connect your wallet first.')
   }
+  assertTestnetPassphrase(networkPassphrase)
 
   const horizon = new Horizon.Server(horizonUrl)
   const account = await horizon.loadAccount(publicKey)
@@ -123,13 +125,7 @@ export async function executeOnChainTrustVote({
   const rpcServer = new rpc.Server(SOROBAN_RPC_URL)
   const prepared = await rpcServer.prepareTransaction(tx)
 
-  const xdr = prepared.toXDR()
-  const signRes = await signTransaction(xdr, { networkPassphrase, address: publicKey } as Parameters<typeof signTransaction>[1])
-  const signedXdr = typeof signRes === 'string' ? signRes : signRes.signedTxXdr
-
-  if (!signedXdr) {
-    throw new Error('Transaction signature was cancelled in Freighter.')
-  }
+  const signedXdr = await signToString(signWithConnectedWallet, prepared.toXDR(), networkPassphrase, publicKey)
 
   const signedTx = TransactionBuilder.fromXDR(signedXdr, networkPassphrase)
   const response = await rpcServer.sendTransaction(signedTx)
@@ -145,7 +141,6 @@ export async function executeOnChainTrustVote({
     throw new Error(errDetail)
   }
 
-  // Poll for confirmation (PENDING -> SUCCESS)
   let finalStatus: string = response.status
   for (let i = 0; i < 8 && finalStatus === 'PENDING'; i++) {
     await new Promise((resolve) => setTimeout(resolve, 2000))
