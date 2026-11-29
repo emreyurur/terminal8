@@ -3,6 +3,7 @@ import { DefiOperations } from './components/dashboard/DefiOperations'
 import { Header } from './components/dashboard/Header'
 import { RiskQuiz } from './components/dashboard/RiskQuiz'
 import { NotificationsPanel } from './components/dashboard/NotificationsPanel'
+import { LandingPage } from './components/landing/LandingPage'
 import type { AlertNotification } from './services/alertsApi'
 import { BottomTerminal, CommandPalette } from './components/terminal/CommandPalette'
 import type { CommandContext, TerminalLine } from './components/terminal/commandRegistry'
@@ -17,9 +18,6 @@ import { recoverLpPositions } from './services/positionRecovery'
 import { riskLevelToProfile } from './services/riskProfileApi'
 import type { DeFiPool, LocalPosition, WalletBalance } from './types/stellar'
 
-const LandingPage = lazy(() =>
-  import('./components/landing/LandingPage').then((m) => ({ default: m.LandingPage })),
-)
 const DocsPage = lazy(() =>
   import('./components/docs/DocsPage').then((m) => ({ default: m.DocsPage })),
 )
@@ -66,11 +64,7 @@ function savePositionsToStorage(positions: LocalPosition[], pubKey?: string | nu
 }
 
 function PageFallback() {
-  return (
-    <div className="flex min-h-[50vh] items-center justify-center bg-[#080B10] text-sm text-[#98A6B7]">
-      Loading Terminal8...
-    </div>
-  )
+  return <div className="min-h-[50vh] bg-[#080B10]" />
 }
 
 function AppInner() {
@@ -263,12 +257,10 @@ function AppInner() {
 
   if (activePage === 'landing') {
     return (
-      <Suspense fallback={<PageFallback />}>
-        <LandingPage
-          onLaunch={handleLaunchApp}
-          onOpenDocs={() => setActivePage('docs')}
-        />
-      </Suspense>
+      <LandingPage
+        onLaunch={handleLaunchApp}
+        onOpenDocs={() => setActivePage('docs')}
+      />
     )
   }
 
