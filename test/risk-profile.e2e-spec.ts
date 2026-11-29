@@ -16,6 +16,7 @@ import { AddPoolCatalogAndMetricColumns1700000000005 } from "../src/core/databas
 import { WidenPoolReservePrecision1700000000006 } from "../src/core/database/migrations/1700000000006-WidenPoolReservePrecision";
 import { CreateUserRiskProfiles1700000000007 } from "../src/core/database/migrations/1700000000007-CreateUserRiskProfiles";
 import { AddVolatilityDataStatus1700000000008 } from "../src/core/database/migrations/1700000000008-AddVolatilityDataStatus";
+import { AddLiquidityPoolAssetCount1700000000010 } from "../src/core/database/migrations/1700000000010-AddLiquidityPoolAssetCount";
 import { UserRiskProfile } from "../src/modules/risk-profile/entities/user-risk-profile.entity";
 import { RiskProfileController } from "../src/modules/risk-profile/risk-profile.controller";
 import { RiskProfileService } from "../src/modules/risk-profile/risk-profile.service";
@@ -80,6 +81,7 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
         WidenPoolReservePrecision1700000000006,
         CreateUserRiskProfiles1700000000007,
         AddVolatilityDataStatus1700000000008,
+        AddLiquidityPoolAssetCount1700000000010,
       ],
       synchronize: false,
     });
@@ -131,7 +133,7 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
     expect(walletBProfile.status).toBe("not_started");
   });
 
-  it("filters recommendations by Classic support, freshness, TVL, and effectiveLevel before pagination", async () => {
+  it("filters recommendations by deposit support, network, freshness, TVL, and effectiveLevel before pagination", async () => {
     await service.upsertProfile(WALLET_A, {
       questionnaireVersion: CURRENT_QUESTIONNAIRE_VERSION,
       answers: MEDIUM_ANSWERS,
@@ -144,18 +146,20 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
       `
       INSERT INTO liquidity_pools (
         id, network, protocol, "sourcePoolId", "feeBp", type, "totalShares",
-        "assetACode", "assetAIssuer", "reserveA", "assetBCode", "assetBIssuer", "reserveB",
+        "assetACode", "assetAIssuer", "assetAContractId", "reserveA", "assetBCode", "assetBIssuer", "assetBContractId", "reserveB",
         "totalTrustlines", "tvlUsd", "estimatedApy", "healthScore", "isActive", "lastSyncedAt"
       ) VALUES
-        ('classic-low-1', 'testnet', 'classic', 'src-1', 30, 'constant_product', 1000, 'XLM', NULL, 50000, 'USDC', $1, 50000, 100, 100000, NULL, 88.0, true, NOW()),
-        ('classic-med-1', 'testnet', 'classic', 'src-2', 30, 'constant_product', 1000, 'XLM', NULL, 80000, 'EURC', $1, 80000, 120, 200000, 5.2, 76.0, true, NOW()),
-        ('classic-high-1', 'testnet', 'classic', 'src-3', 30, 'constant_product', 1000, 'XLM', NULL, 20000, 'MEME', $1, 20000, 30, 50000, 18.5, 95.0, true, NOW()),
-        ('classic-stale-1', 'testnet', 'classic', 'src-4', 30, 'constant_product', 1000, 'XLM', NULL, 20000, 'OLD', $1, 20000, 50, 90000, 3.0, 91.0, true, NOW()),
-        ('classic-stale-sync-1', 'testnet', 'classic', 'src-4b', 30, 'constant_product', 1000, 'XLM', NULL, 20000, 'OLDSYNC', $1, 20000, 50, 90000, 3.0, 91.0, true, $2),
-        ('classic-empty-1', 'testnet', 'classic', 'src-5', 30, 'constant_product', 0, 'XLM', NULL, 0, 'EMPTY', $1, 0, 50, 90000, 3.0, 91.0, true, NOW()),
-        ('soroban-aquarius-1', 'testnet', 'aquarius', 'src-6', 30, 'constant_product', 1000, 'XLM', NULL, 50000, 'USDC', NULL, 50000, 0, 500000, 8.0, 92.0, true, NOW()),
-        ('classic-unmeasured-1', 'testnet', 'classic', 'src-8', 30, 'constant_product', 1000, 'XLM', NULL, 10000, 'USDC', $1, 50000, 50, 90000, NULL, 99.0, true, NOW()),
-        ('classic-notvl-1', 'testnet', 'classic', 'src-7', 30, 'constant_product', 1000, 'XLM', NULL, 10000, 'NOTVL', $1, 10000, 10, NULL, 2.0, 75.0, true, NOW())
+        ('classic-low-1', 'testnet', 'classic', 'src-1', 30, 'constant_product', 1000, 'XLM', NULL, NULL, 50000, 'USDC', $1, NULL, 50000, 100, 100000, NULL, 88.0, true, NOW()),
+        ('classic-med-1', 'testnet', 'classic', 'src-2', 30, 'constant_product', 1000, 'XLM', NULL, NULL, 80000, 'EURC', $1, NULL, 80000, 120, 200000, 5.2, 76.0, true, NOW()),
+        ('classic-high-1', 'testnet', 'classic', 'src-3', 30, 'constant_product', 1000, 'XLM', NULL, NULL, 20000, 'MEME', $1, NULL, 20000, 30, 50000, 18.5, 95.0, true, NOW()),
+        ('classic-stale-1', 'testnet', 'classic', 'src-4', 30, 'constant_product', 1000, 'XLM', NULL, NULL, 20000, 'OLD', $1, NULL, 20000, 50, 90000, 3.0, 91.0, true, NOW()),
+        ('classic-stale-sync-1', 'testnet', 'classic', 'src-4b', 30, 'constant_product', 1000, 'XLM', NULL, NULL, 20000, 'OLDSYNC', $1, NULL, 20000, 50, 90000, 3.0, 91.0, true, $2),
+        ('classic-empty-1', 'testnet', 'classic', 'src-5', 30, 'constant_product', 0, 'XLM', NULL, NULL, 0, 'EMPTY', $1, NULL, 0, 50, 90000, 3.0, 91.0, true, NOW()),
+        ('soroban-aquarius-supported-1', 'testnet', 'aquarius', 'CAQ_SUP_1', 30, 'constant_product', 1000, 'XLM', NULL, 'CXLM_SAC', 50000, 'USDC', NULL, 'CUSDC_SAC', 50000, NULL, 500000, 8.0, 92.0, true, NOW()),
+        ('soroban-aquarius-three-asset-1', 'testnet', 'aquarius', 'CAQ_STABLE_3', 30, 'stable', 1000, 'XLM', NULL, 'CXLM_SAC', 50000, 'USDC', NULL, 'CUSDC_SAC', 50000, NULL, 500000, 8.0, 95.0, true, NOW()),
+        ('soroban-aquarius-concentrated-1', 'testnet', 'aquarius', 'CAQ_CONC_1', 30, 'concentrated', 1000, 'XLM', NULL, 'CXLM_SAC', 50000, 'USDC', NULL, 'CUSDC_SAC', 50000, NULL, 500000, 8.0, 94.0, true, NOW()),
+        ('classic-unmeasured-1', 'testnet', 'classic', 'src-8', 30, 'constant_product', 1000, 'XLM', NULL, NULL, 10000, 'USDC', $1, NULL, 50000, 50, 90000, NULL, 99.0, true, NOW()),
+        ('classic-notvl-1', 'testnet', 'classic', 'src-7', 30, 'constant_product', 1000, 'XLM', NULL, NULL, 10000, 'NOTVL', $1, NULL, 10000, 10, NULL, 2.0, 75.0, true, NOW())
       `,
       [WALLET_B, staleDate],
     );
@@ -172,7 +176,9 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
         ('classic-stale-1', 90, 85, 90, 80, 91.0, 'LOW', 3.0, $2),
         ('classic-stale-sync-1', 90, 85, 90, 80, 91.0, 'LOW', 3.0, $1),
         ('classic-empty-1', 90, 85, 90, 80, 91.0, 'LOW', 3.0, $1),
-        ('soroban-aquarius-1', 90, 90, 90, 85, 92.0, 'LOW', 8.0, $1),
+        ('soroban-aquarius-supported-1', 90, 90, 90, 85, 92.0, 'LOW', 8.0, $1),
+        ('soroban-aquarius-three-asset-1', 90, 90, 90, 85, 95.0, 'LOW', 8.0, $1),
+        ('soroban-aquarius-concentrated-1', 90, 90, 90, 85, 94.0, 'LOW', 8.0, $1),
         ('classic-unmeasured-1', 100, 100, 50, 100, 99.0, 'LOW', NULL, $1),
         ('classic-notvl-1', 80, 0, 80, 70, 75.0, 'LOW', 2.0, $1)
       `,
@@ -184,37 +190,46 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
       WHERE "poolId" <> 'classic-unmeasured-1'
     `);
 
+    await dataSource.query(
+      `UPDATE liquidity_pools
+       SET "assetCount" = CASE WHEN id = 'soroban-aquarius-three-asset-1' THEN 3 ELSE 2 END
+       WHERE protocol = 'aquarius'`,
+    );
+
     const mediumRecs = await service.getRecommendations(WALLET_A, {
       page: 1,
       limit: 1,
     });
     expect(mediumRecs.status).toBe("ok");
     expect(mediumRecs.effectiveLevel).toBe(RISK_LEVELS.MEDIUM);
-    expect(mediumRecs.total).toBe(2);
-    expect(mediumRecs.totalPages).toBe(2);
+    expect(mediumRecs.total).toBe(3);
+    expect(mediumRecs.totalPages).toBe(3);
     expect(mediumRecs.items).toHaveLength(1);
-    expect(mediumRecs.items[0].poolId).toBe("classic-low-1");
-    expect(mediumRecs.items[0].estimatedApy).toBeNull();
+    expect(mediumRecs.items[0].poolId).toBe("soroban-aquarius-supported-1");
     expect(mediumRecs.items[0].depositSupported).toBe(true);
+    expect(mediumRecs.items[0].reasonCodes).toContain(
+      "SOROBAN_DEPOSIT_SUPPORTED",
+    );
 
     const mediumPage2 = await service.getRecommendations(WALLET_A, {
       page: 2,
       limit: 1,
     });
-    expect(mediumPage2.items[0].poolId).toBe("classic-med-1");
+    expect(mediumPage2.items[0].poolId).toBe("classic-low-1");
+    expect(mediumPage2.items[0].estimatedApy).toBeNull();
 
-    const mediumPage3 = await service.getRecommendations(WALLET_A, {
-      page: 3,
+    const mediumPage4 = await service.getRecommendations(WALLET_A, {
+      page: 4,
       limit: 1,
     });
-    expect(mediumPage3).toEqual({
+    expect(mediumPage4).toEqual({
       status: "ok",
       effectiveLevel: RISK_LEVELS.MEDIUM,
       items: [],
-      page: 3,
+      page: 4,
       limit: 1,
-      total: 2,
-      totalPages: 2,
+      total: 3,
+      totalPages: 3,
     });
 
     await service.updatePreferences(WALLET_A, {
@@ -226,8 +241,30 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
     });
     expect(lowRecs.status).toBe("ok");
     expect(lowRecs.effectiveLevel).toBe(RISK_LEVELS.LOW);
-    expect(lowRecs.total).toBe(1);
-    expect(lowRecs.items.map((item) => item.poolId)).toEqual(["classic-low-1"]);
+    expect(lowRecs.total).toBe(2);
+    expect(lowRecs.items.map((item) => item.poolId)).toEqual([
+      "soroban-aquarius-supported-1",
+      "classic-low-1",
+    ]);
+
+    await dataSource.query(
+      `UPDATE liquidity_pools
+       SET network = 'mainnet'
+       WHERE id IN ('classic-low-1', 'soroban-aquarius-supported-1')`,
+    );
+    const mainnetService = new RiskProfileService(
+      dataSource.getRepository(UserRiskProfile),
+      dataSource,
+      { isMainnet: true, oracleStalenessLimit: 3600 } as never,
+    );
+    const mainnetRecs = await mainnetService.getRecommendations(WALLET_A, {
+      page: 1,
+      limit: 10,
+    });
+    expect(mainnetRecs.total).toBe(1);
+    expect(mainnetRecs.items.map((item) => item.poolId)).toEqual([
+      "classic-low-1",
+    ]);
   });
 
   it("serves /api/v1/risk-profile routes over HTTP with JWT auth and wallet isolation", async () => {

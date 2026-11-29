@@ -27,13 +27,20 @@ export class GlobalExceptionFilter extends BaseExceptionFilter {
       console.error(exception);
     }
 
+    const payload =
+      typeof message === "object" ? (message as Record<string, unknown>) : {};
     response.status(status).json({
       statusCode: status,
       timestamp: new Date().toISOString(),
-      message:
-        typeof message === "object" && message["message"]
-          ? message["message"]
-          : message,
+      message: payload.message ?? message,
+      ...(typeof payload.code === "string" && { code: payload.code }),
+      ...(typeof payload.retryable === "boolean" && {
+        retryable: payload.retryable,
+      }),
+      ...(typeof payload.hash === "string" && { hash: payload.hash }),
+      ...(typeof payload.preparationId === "string" && {
+        preparationId: payload.preparationId,
+      }),
     });
   }
 }

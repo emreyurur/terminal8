@@ -60,7 +60,9 @@ export class AuthService {
 
       const op = tx.operations[0] as Operation.ManageData;
       const clientPublicKey = op.source;
-      const nonceFromTx = op.value?.toString();
+      const nonceFromTx = op.value
+        ? Buffer.from(op.value).toString("utf8")
+        : undefined;
 
       if (!clientPublicKey || !nonceFromTx) {
         throw new Error("Invalid challenge structure");
@@ -81,7 +83,7 @@ export class AuthService {
 
       for (const sig of tx.signatures) {
         const keypair = Keypair.fromPublicKey(clientPublicKey);
-        if (keypair.verify(txHash, sig.signature())) {
+        if (keypair.verify(txHash, Buffer.from(sig.signature.value))) {
           hasValidClientSignature = true;
           break;
         }

@@ -1,4 +1,4 @@
-import { DataSource } from "typeorm";
+import { DataSource, Migration } from "typeorm";
 import { InitialSchema1700000000001 } from "../src/core/database/migrations/1700000000001-InitialSchema";
 import { AddPoolIdentityColumns1700000000002 } from "../src/core/database/migrations/1700000000002-AddPoolIdentityColumns";
 import { AddMissingEntityTables1700000000003 } from "../src/core/database/migrations/1700000000003-AddMissingEntityTables";
@@ -7,6 +7,8 @@ import { AddPoolCatalogAndMetricColumns1700000000005 } from "../src/core/databas
 import { WidenPoolReservePrecision1700000000006 } from "../src/core/database/migrations/1700000000006-WidenPoolReservePrecision";
 import { CreateUserRiskProfiles1700000000007 } from "../src/core/database/migrations/1700000000007-CreateUserRiskProfiles";
 import { AddVolatilityDataStatus1700000000008 } from "../src/core/database/migrations/1700000000008-AddVolatilityDataStatus";
+import { CreatePreparedTransactions1700000000009 } from "../src/core/database/migrations/1700000000009-CreatePreparedTransactions";
+import { AddLiquidityPoolAssetCount1700000000010 } from "../src/core/database/migrations/1700000000010-AddLiquidityPoolAssetCount";
 
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 const CLASSIC_POOL_ID =
@@ -28,6 +30,7 @@ const ALL_EXPECTED_TABLES = [
   "position_snapshots",
   "alert_notifications",
   "user_risk_profiles",
+  "prepared_transactions",
 ];
 
 function resolveIsolatedTestDbConfig(env: NodeJS.ProcessEnv) {
@@ -67,6 +70,8 @@ function createTestDataSource(
       WidenPoolReservePrecision1700000000006,
       CreateUserRiskProfiles1700000000007,
       AddVolatilityDataStatus1700000000008,
+      CreatePreparedTransactions1700000000009,
+      AddLiquidityPoolAssetCount1700000000010,
     ],
     synchronize: false,
   });
@@ -74,6 +79,17 @@ function createTestDataSource(
 
 async function resetPublicSchema(ds: DataSource): Promise<void> {
   await ds.query(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`);
+}
+
+async function revertMigrationsFrom(
+  dataSource: DataSource,
+  applied: Migration[],
+  firstTimestamp: number,
+): Promise<void> {
+  for (const migration of [...applied].reverse()) {
+    if (migration.timestamp < firstTimestamp) break;
+    await dataSource.undoLastMigration();
+  }
 }
 
 describe("PostgreSQL Schema Migrations (e2e)", () => {
@@ -108,9 +124,9 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
     ).toThrow(/must differ from DB_NAME/);
   });
 
-  it("installs all 9 entity tables on an empty PostgreSQL database and enforces uniqueness", async () => {
+  it("installs the backend schema on an empty PostgreSQL database and enforces uniqueness", async () => {
     const executed = await dataSource.runMigrations();
-    expect(executed).toHaveLength(8);
+    expect(executed).toHaveLength(10);
 
     const tables = (await dataSource.query(`
       SELECT tablename FROM pg_tables WHERE schemaname = 'public'
@@ -155,10 +171,8 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
 
   it("migrates populated DB, allows legacy Scout writes during rollout, preserves references, and supports rollback", async () => {
     // 1. Run InitialSchema only to simulate pre-migration database
-    await dataSource.runMigrations();
-    for (let i = 0; i < 7; i++) {
-      await dataSource.undoLastMigration();
-    }
+    const applied = await dataSource.runMigrations();
+    await revertMigrationsFrom(dataSource, applied, 1700000000002);
 
     // 2. Seed representative Classic data
     await dataSource.query(
@@ -192,8 +206,7 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
       [USER_PUBKEY, CLASSIC_POOL_ID],
     );
 
-    // 3. Apply forward migrations (002, 003, 004)
-    await dataSource.runMigrations();
+    const forward = await dataSource.runMigrations();
 
     const [pool] = await dataSource.query(
       `SELECT "id", "network", "protocol", "sourcePoolId" FROM "liquidity_pools" WHERE "id" = $1`,
@@ -238,10 +251,7 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
       sourcePoolId: null,
     });
 
-    // Revert through migration 003.
-    for (let i = 0; i < 6; i++) {
-      await dataSource.undoLastMigration();
-    }
+    await revertMigrationsFrom(dataSource, forward, 1700000000003);
     const [poolAfterUndo] = await dataSource.query(
       `SELECT COUNT(*)::int AS count FROM "liquidity_pools" WHERE "id" = $1`,
       [CLASSIC_POOL_ID],
@@ -251,10 +261,8 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
 
   it("preserves pre-existing pool_indexer_state, position_snapshots, and alert_notifications on migration rollback", async () => {
     // 1. Simulate a populated DB that already had all 9 tables before migrations ran
-    await dataSource.runMigrations();
-    for (let i = 0; i < 7; i++) {
-      await dataSource.undoLastMigration();
-    }
+    const applied = await dataSource.runMigrations();
+    await revertMigrationsFrom(dataSource, applied, 1700000000002);
 
     await dataSource.query(`
       CREATE TABLE "pool_indexer_state" (
@@ -306,13 +314,9 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
       [USER_PUBKEY],
     );
 
-    // 2. Run forward migrations (002, 003, 004)
-    await dataSource.runMigrations();
+    const forward = await dataSource.runMigrations();
 
-    // Revert through migration 003.
-    for (let i = 0; i < 6; i++) {
-      await dataSource.undoLastMigration();
-    }
+    await revertMigrationsFrom(dataSource, forward, 1700000000003);
 
     const [indexerRow] = await dataSource.query(
       `SELECT "lastPagingToken", "isFullySynced" FROM "pool_indexer_state" WHERE "poolId" = $1`,
@@ -335,10 +339,8 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
   });
 
   it("aborts backfill on a populated database when NETWORK_PASSPHRASE is ambiguous", async () => {
-    await dataSource.runMigrations();
-    for (let i = 0; i < 7; i++) {
-      await dataSource.undoLastMigration();
-    }
+    const applied = await dataSource.runMigrations();
+    await revertMigrationsFrom(dataSource, applied, 1700000000002);
 
     await dataSource.query(
       `INSERT INTO "liquidity_pools" ("id", "feeBp", "type", "totalShares", "assetACode", "reserveA", "assetBCode", "reserveB", "totalTrustlines", "lastSyncedAt", "isActive")

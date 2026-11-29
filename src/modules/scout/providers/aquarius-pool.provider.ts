@@ -203,6 +203,10 @@ export class AquariusPoolProvider implements PoolProvider {
       protocol: POOL_PROTOCOLS.AQUARIUS,
       sourcePoolId: item.address,
       type: item.pool_type || "constant_product",
+      assetCount:
+        tokenAddresses.length === reservesRaw.length
+          ? reservesRaw.length
+          : null,
       feeBp,
       totalShares: formatRawAmount(totalSharesRaw ?? 0n, 7),
       assetA,

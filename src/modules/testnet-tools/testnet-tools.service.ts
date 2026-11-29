@@ -118,13 +118,16 @@ export class TestnetToolsService {
       );
 
       // 4. LP Deposit
+      const poolId = Buffer.from(
+        getLiquidityPoolId("constant_product", {
+          assetA,
+          assetB,
+          fee: 30,
+        }),
+      ).toString("hex");
       txBuilder.addOperation(
         Operation.liquidityPoolDeposit({
-          liquidityPoolId: getLiquidityPoolId("constant_product", {
-            assetA,
-            assetB,
-            fee: 30,
-          }).toString("hex"),
+          liquidityPoolId: poolId,
           maxAmountA: maxAmountA,
           maxAmountB: maxAmountB,
           minPrice: "0.001",
@@ -140,11 +143,6 @@ export class TestnetToolsService {
       tx.sign(issuerKeys);
 
       const xdr = tx.toXDR();
-      const poolId = getLiquidityPoolId("constant_product", {
-        assetA,
-        assetB,
-        fee: 30,
-      }).toString("hex");
 
       return {
         success: true,

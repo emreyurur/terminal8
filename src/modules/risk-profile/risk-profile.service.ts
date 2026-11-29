@@ -214,7 +214,7 @@ export class RiskProfileService {
   }
 
   /**
-   * Returns paginated, deposit-supported Classic pool recommendations filtered by
+   * Returns paginated, deposit-supported pool recommendations filtered by
    * the user's effective risk level and fresh, valid risk evaluations.
    */
   async getRecommendations(
@@ -263,7 +263,26 @@ export class RiskProfileService {
       ) r ON r."poolId" = p.id
       WHERE p."isActive" = true
         AND p.network = $1
-        AND p.protocol = 'classic'
+        AND (
+          (p.protocol = 'classic' AND p.type = 'constant_product')
+          OR (
+            $1 = 'testnet'
+            AND p.protocol = 'aquarius'
+            AND p."assetCount" = 2
+            AND p.type IN ('constant_product', 'stable')
+            AND p."sourcePoolId" <> ''
+            AND p."assetAContractId" <> ''
+            AND p."assetBContractId" <> ''
+          )
+          OR (
+            $1 = 'testnet'
+            AND p.protocol = 'soroswap'
+            AND p.type = 'constant_product'
+            AND p."sourcePoolId" <> ''
+            AND p."assetAContractId" <> ''
+            AND p."assetBContractId" <> ''
+          )
+        )
         AND p."reserveA" > 0
         AND p."reserveB" > 0
         AND p."tvlUsd" IS NOT NULL
@@ -369,7 +388,9 @@ export class RiskProfileService {
 
     const reasonCodes: string[] = [
       "WITHIN_RISK_TOLERANCE",
-      "CLASSIC_DEPOSIT_SUPPORTED",
+      row.protocol === "classic"
+        ? "CLASSIC_DEPOSIT_SUPPORTED"
+        : "SOROBAN_DEPOSIT_SUPPORTED",
     ];
     if (healthScore >= HIGH_HEALTH_SCORE_THRESHOLD) {
       reasonCodes.push("HIGH_HEALTH_SCORE");

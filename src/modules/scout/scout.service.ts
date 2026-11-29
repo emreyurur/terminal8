@@ -27,6 +27,7 @@ import {
   ProviderSyncResult,
 } from "./providers/pool-provider.types";
 import { PoolMetricsService } from "./metrics/pool-metrics.service";
+import { getPoolCapabilities } from "../../shared/pool-capabilities";
 import { ListPoolsQueryDto } from "./dto/list-pools-query.dto";
 import { PoolResponseDto } from "./dto/pool-response.dto";
 
@@ -266,6 +267,7 @@ export class ScoutService {
     pool.sourcePoolId = record.sourcePoolId;
     pool.feeBp = record.feeBp;
     pool.type = record.type;
+    pool.assetCount = record.assetCount ?? null;
     pool.totalShares = record.totalShares;
     pool.assetACode = record.assetA.code;
     pool.assetAIssuer = record.assetA.issuer;
@@ -328,6 +330,7 @@ export class ScoutService {
             "sourcePoolId",
             "feeBp",
             "type",
+            "assetCount",
             "totalShares",
             "assetACode",
             "assetAIssuer",
@@ -549,12 +552,15 @@ export class ScoutService {
           ? "incomplete"
           : metricsFreshness;
 
+    const activeNetwork = this.config.isMainnet
+      ? POOL_NETWORKS.MAINNET
+      : POOL_NETWORKS.TESTNET;
+    const capabilities = getPoolCapabilities(pool, activeNetwork);
+
     return {
       id: pool.id,
       protocol: pool.protocol ?? POOL_PROTOCOLS.CLASSIC,
-      network:
-        pool.network ??
-        (this.config.isMainnet ? POOL_NETWORKS.MAINNET : POOL_NETWORKS.TESTNET),
+      network: pool.network ?? activeNetwork,
       sourcePoolId: pool.sourcePoolId ?? pool.id,
       feeBp: pool.feeBp,
       type: pool.type,
@@ -588,6 +594,9 @@ export class ScoutService {
       observationWindowSeconds: OBSERVATION_WINDOW_24H_SECONDS,
       lastSyncedAt: pool.lastSyncedAt,
       isActive: pool.isActive,
+      depositSupported: capabilities.depositSupported,
+      singleAssetDepositSupported: capabilities.singleAssetDepositSupported,
+      withdrawSupported: capabilities.withdrawSupported,
     };
   }
 

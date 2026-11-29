@@ -52,6 +52,20 @@ export const appConfig = registerAs("app", () => {
     reflectorContractId:
       process.env.REFLECTOR_CONTRACT_ID || network.reflectorContractId,
     sorobanRpcUrl: process.env.SOROBAN_RPC_URL || network.sorobanRpcUrl,
+    soroswapFactoryAddress:
+      process.env.SOROSWAP_FACTORY_ADDRESS ||
+      (network.isMainnet
+        ? "CA4HEQTL2WPEUYKYKCDOHCDNIV4QHNJ7EL4J4NQ6VADP7SYHVRYZ7AW2"
+        : "CDP3HMUH6SMS3S7NPGNDJLULCOXXEPSHY4JKUKMBNQMATHDHWXRRJTBY"),
+    soroswapRouterAddress:
+      process.env.SOROSWAP_ROUTER_ADDRESS ||
+      (network.isMainnet
+        ? "CAG5LRYQ5JVEUI5TEID72EYOVX44TTUJT5BQR2J6J77FH65PCCFAJDDH"
+        : "CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD"),
+    sorobanTxTtlSeconds: parseInt(
+      process.env.SOROBAN_TX_TTL_SECONDS || "300",
+      10,
+    ),
     oracleCacheTtl: parseInt(process.env.ORACLE_CACHE_TTL || "60", 10),
     oracleStaleTtl: parseInt(process.env.ORACLE_STALE_TTL || "300", 10),
     oracleStalenessLimit: parseInt(

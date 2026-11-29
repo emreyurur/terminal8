@@ -36,7 +36,7 @@
     "@nestjs/platform-express": "^10.0.0",
     "@nestjs/swagger": "^7.3.1",
     "@nestjs/typeorm": "^10.0.2",
-    "@stellar/stellar-sdk": "^12.3.0",
+    "@stellar/stellar-sdk": "^17.4.0",
     "axios": "^1.7.2",
     "bignumber.js": "^9.1.2",
     "bullmq": "^5.7.8",
@@ -89,6 +89,9 @@
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
+    "transformIgnorePatterns": [
+      "node_modules(?![\\\\/].*(?:uint8array-extras|@exodus|@noble))"
+    ],
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],

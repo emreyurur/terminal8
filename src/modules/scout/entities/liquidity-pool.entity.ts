@@ -45,6 +45,9 @@ export class LiquidityPool {
   @Column("varchar", { length: 20, default: "constant_product" })
   type: string;
 
+  @Column("smallint", { nullable: true })
+  assetCount: number | null;
+
   @Column("decimal", {
     precision: 48,
     scale: 18,

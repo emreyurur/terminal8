@@ -243,7 +243,7 @@ export class RecommendedPoolItemDto {
 
   @ApiProperty({
     description:
-      "Indicates that the pool uses Classic protocol with positive reserves and is supported by the deposit builder (does not guarantee a specific wallet holds required trustlines or balances).",
+      "Indicates that the pool's protocol and type are supported by the dual-asset deposit builder with positive reserves (does not guarantee a specific wallet holds required trustlines or balances).",
     example: true,
   })
   depositSupported: boolean;

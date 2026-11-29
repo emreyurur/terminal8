@@ -25,6 +25,7 @@ export interface NormalizedPoolRecord {
   readonly protocol: PoolProtocol;
   readonly sourcePoolId: string;
   readonly type: string;
+  readonly assetCount?: number | null;
   readonly feeBp: number;
   readonly totalShares: string;
   readonly assetA: CatalogAsset;

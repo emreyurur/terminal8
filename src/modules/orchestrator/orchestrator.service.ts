@@ -3,9 +3,11 @@ import {
   BadRequestException,
   Inject,
   NotImplementedException,
+  Optional,
 } from "@nestjs/common";
 import { ConfigType } from "@nestjs/config";
 import { appConfig } from "../../config/app.config";
+import { POOL_PROTOCOLS } from "../../core/database/pool-identity-backfill";
 import {
   BuildTransactionDto,
   TransactionAction,
@@ -15,6 +17,7 @@ import { ScoutService } from "../scout/scout.service";
 import { RiskService } from "../risk/risk.service";
 import { XdrBuilderService } from "./services/xdr-builder.service";
 import { SlippageService } from "./services/slippage.service";
+import { SorobanDepositService } from "./services/soroban-deposit.service";
 
 @Injectable()
 export class OrchestratorService {
@@ -24,6 +27,7 @@ export class OrchestratorService {
     private readonly riskService: RiskService,
     private readonly xdrBuilder: XdrBuilderService,
     private readonly slippageService: SlippageService,
+    @Optional() private readonly sorobanDeposit?: SorobanDepositService,
   ) {}
 
   async buildTransaction(
@@ -36,9 +40,28 @@ export class OrchestratorService {
     if (!pool) {
       throw new BadRequestException("Pool not found");
     }
-    if (pool.protocol && pool.protocol !== "classic") {
+
+    const protocol = pool.protocol ?? POOL_PROTOCOLS.CLASSIC;
+    if (
+      protocol === POOL_PROTOCOLS.AQUARIUS ||
+      protocol === POOL_PROTOCOLS.SOROSWAP
+    ) {
+      if (dto.action !== TransactionAction.DEPOSIT) {
+        throw new NotImplementedException(
+          `Withdraw XDR builder does not yet support ${protocol} pools.`,
+        );
+      }
+      if (!this.sorobanDeposit) {
+        throw new NotImplementedException(
+          `Soroban deposit builder is not configured for ${protocol} pools.`,
+        );
+      }
+      return this.sorobanDeposit.buildDeposit(publicKey, pool, dto);
+    }
+
+    if (protocol !== POOL_PROTOCOLS.CLASSIC) {
       throw new NotImplementedException(
-        `Classic deposit/withdraw XDR builder does not support ${pool.protocol} pools.`,
+        `Deposit/withdraw XDR builder does not support ${protocol} pools.`,
       );
     }
 
@@ -91,11 +114,24 @@ export class OrchestratorService {
       const minPrice = currentPrice * (1 - slippageFactor);
       const maxPrice = currentPrice * (1 + slippageFactor);
 
+      const amountA = Number(dto.amountA);
+      const amountB = Number(dto.amountB);
+      if (
+        !Number.isFinite(amountA) ||
+        amountA <= 0 ||
+        !Number.isFinite(amountB) ||
+        amountB <= 0
+      ) {
+        throw new BadRequestException(
+          "amountA and amountB must be positive numbers for deposit",
+        );
+      }
+
       xdr = await this.xdrBuilder.buildDepositXdr(
         publicKey,
         pool,
-        dto.amountA,
-        dto.amountB,
+        amountA,
+        amountB,
         minPrice,
         maxPrice,
       );

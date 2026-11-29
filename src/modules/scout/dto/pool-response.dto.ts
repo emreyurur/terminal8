@@ -182,6 +182,27 @@ export class PoolResponseDto {
 
   @ApiProperty({ example: true })
   isActive: boolean;
+
+  @ApiProperty({
+    example: true,
+    description:
+      "Whether dual-asset deposit is supported for this pool on the active network",
+  })
+  depositSupported: boolean;
+
+  @ApiProperty({
+    example: true,
+    description:
+      "Whether single-asset swap+deposit is supported for this pool on the active network",
+  })
+  singleAssetDepositSupported: boolean;
+
+  @ApiProperty({
+    example: true,
+    description:
+      "Whether withdrawal is supported for this pool on the active network",
+  })
+  withdrawSupported: boolean;
 }
 
 export class PaginatedPoolsResponseDto {

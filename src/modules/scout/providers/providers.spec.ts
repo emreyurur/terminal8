@@ -121,6 +121,7 @@ describe("Pool Providers", () => {
 
     expect(pool).not.toBeNull();
     expect(pool!.totalTrustlines).toBeNull();
+    expect(pool!.assetCount).toBe(2);
     expect(pool!.assetA.assetKey).toBe("CUSDC_1");
     expect(pool!.assetB.assetKey).toBe("CUSDC_2");
     expect(pool!.reserveA).toBe("1.0000000");

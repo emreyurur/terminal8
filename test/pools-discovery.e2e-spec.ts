@@ -9,6 +9,7 @@ import { AddMissingEntityTables1700000000003 } from "../src/core/database/migrat
 import { MakePoolIdentityAdditiveForRollout1700000000004 } from "../src/core/database/migrations/1700000000004-MakePoolIdentityAdditiveForRollout";
 import { AddPoolCatalogAndMetricColumns1700000000005 } from "../src/core/database/migrations/1700000000005-AddPoolCatalogAndMetricColumns";
 import { WidenPoolReservePrecision1700000000006 } from "../src/core/database/migrations/1700000000006-WidenPoolReservePrecision";
+import { AddLiquidityPoolAssetCount1700000000010 } from "../src/core/database/migrations/1700000000010-AddLiquidityPoolAssetCount";
 import { ApyCalculator } from "../src/modules/risk/scorers/apy.calculator";
 import { LiquidityPool } from "../src/modules/scout/entities/liquidity-pool.entity";
 import { PoolSnapshot } from "../src/modules/scout/entities/pool-snapshot.entity";
@@ -50,6 +51,7 @@ describe("Pools Discovery SQL Filtering, Sorting & Pagination (e2e)", () => {
         MakePoolIdentityAdditiveForRollout1700000000004,
         AddPoolCatalogAndMetricColumns1700000000005,
         WidenPoolReservePrecision1700000000006,
+        AddLiquidityPoolAssetCount1700000000010,
       ],
       synchronize: false,
     });
@@ -356,6 +358,25 @@ describe("Pools Discovery SQL Filtering, Sorting & Pagination (e2e)", () => {
       observedAt: new Date(),
       source: "horizon",
     };
+
+    const aquariusRecord = {
+      ...baseRecord,
+      id: "test-aquarius-refresh",
+      sourcePoolId: "test-aquarius-refresh",
+      network: POOL_NETWORKS.TESTNET,
+      protocol: POOL_PROTOCOLS.AQUARIUS,
+      assetA: { ...baseRecord.assetA, contractId: "CXLM" },
+      assetB: { ...baseRecord.assetB, contractId: "CUSDC" },
+    };
+    const legacyAquarius = await svc.upsertNormalizedPool(aquariusRecord);
+    await svc.upsertNormalizedPool({ ...aquariusRecord, assetCount: 2 });
+    const refreshedAquarius = await poolRepo.findOneByOrFail({
+      id: legacyAquarius.id,
+    });
+    expect(refreshedAquarius.assetCount).toBe(2);
+    expect(svc.toPoolResponseDto(refreshedAquarius).depositSupported).toBe(
+      true,
+    );
 
     // 1. Same Classic sourcePoolId on testnet & mainnet -> 2 distinct rows
     await svc.upsertNormalizedPool({

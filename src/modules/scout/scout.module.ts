@@ -44,7 +44,7 @@ const DEFAULT_RETRY_OPTIONS = {
     ScoutService,
     ScoutProcessor,
   ],
-  exports: [ScoutService, HorizonClient, PoolMetricsService],
+  exports: [ScoutService, HorizonClient, PoolMetricsService, SorobanRpcClient],
 })
 export class ScoutModule implements OnModuleInit {
   constructor(
