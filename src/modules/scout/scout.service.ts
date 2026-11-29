@@ -582,7 +582,7 @@ export class ScoutService {
   }
 
   async getPools(
-    queryOrPage: ListPoolsQueryDto | number = 1,
+    queryOrPage: ListPoolsQueryDto | number = {},
     legacyLimit: number = 50,
   ) {
     const query: ListPoolsQueryDto =
@@ -598,8 +598,38 @@ export class ScoutService {
       .createQueryBuilder("pool")
       .where("pool.isActive = :isActive", { isActive: true });
 
+    if (typeof queryOrPage !== "number") {
+      qb.andWhere(
+        `pool.id IN (
+        WITH ranked_pools AS (
+          SELECT candidate.id, candidate."tvlUsd", quota.slots,
+            ROW_NUMBER() OVER (
+              PARTITION BY quota.protocol
+              ORDER BY candidate."tvlUsd" DESC NULLS LAST, candidate.id ASC
+            ) AS protocol_rank
+          FROM liquidity_pools candidate
+          JOIN (VALUES ('classic', 20), ('soroswap', 15), ('aquarius', 15))
+            AS quota(protocol, slots)
+            ON quota.protocol = COALESCE(candidate.protocol, 'classic')
+          WHERE candidate."isActive" = true
+            AND (candidate.network = :discoveryNetwork OR candidate.network IS NULL)
+        )
+        SELECT id FROM ranked_pools
+        ORDER BY (protocol_rank <= slots) DESC, "tvlUsd" DESC NULLS LAST, id ASC
+        LIMIT 50
+      )`,
+        {
+          discoveryNetwork: this.config.isMainnet
+            ? POOL_NETWORKS.MAINNET
+            : POOL_NETWORKS.TESTNET,
+        },
+      );
+    }
+
     if (query.protocol) {
-      qb.andWhere("pool.protocol = :protocol", { protocol: query.protocol });
+      qb.andWhere("COALESCE(pool.protocol, 'classic') = :protocol", {
+        protocol: query.protocol,
+      });
     }
     if (query.search?.trim()) {
       const pattern = `%${query.search.trim()}%`;

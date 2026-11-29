@@ -236,6 +236,65 @@ describe("Pools Discovery SQL Filtering, Sorting & Pagination (e2e)", () => {
     managerQuerySpy.mockRestore();
   });
 
+  it("caps discovery at 50 pools, reserves protocol quotas, and fills vacancies", async () => {
+    const seed = async (protocol: string, count: number, tvl: number) => {
+      await dataSource.query(
+        `INSERT INTO liquidity_pools (
+          id, network, protocol, "sourcePoolId", "feeBp", "totalShares",
+          "assetACode", "assetBCode", "reserveA", "reserveB", "lastSyncedAt", "tvlUsd"
+        )
+        SELECT 'quota-' || $1 || '-' || n, 'testnet', $1, 'quota-' || $1 || '-' || n,
+          30, 100, 'XLM', 'TEST', 10, 10, NOW(), $3::numeric + n
+        FROM generate_series(1, $2::int) AS n`,
+        [protocol, count, tvl],
+      );
+    };
+
+    try {
+      await seed("classic", 35, 10000);
+      await seed("soroswap", 20, 20000);
+      await seed("aquarius", 16, 30000);
+
+      const first = await scoutService.getPools({ page: 1, limit: 30 });
+      const second = await scoutService.getPools({ page: 2, limit: 30 });
+      const catalogue = [...first.data, ...second.data];
+      expect(first.total).toBe(50);
+      expect(new Set(catalogue.map((pool) => pool.id)).size).toBe(50);
+      expect(
+        catalogue.filter((pool) => pool.protocol === "classic"),
+      ).toHaveLength(20);
+      expect(
+        catalogue.filter((pool) => pool.protocol === "soroswap"),
+      ).toHaveLength(15);
+      expect(
+        catalogue.filter((pool) => pool.protocol === "aquarius"),
+      ).toHaveLength(15);
+
+      const classic = await scoutService.getPools({ protocol: "classic" });
+      expect(classic.total).toBe(20);
+      expect(classic.data.map((pool) => pool.id)).not.toContain(
+        "quota-classic-1",
+      );
+
+      await dataSource.query(
+        `UPDATE liquidity_pools SET "isActive" = false WHERE protocol = 'aquarius'`,
+      );
+      const filled = await scoutService.getPools({ limit: 100 });
+      expect(filled.total).toBe(50);
+      expect(filled.data.every((pool) => pool.protocol !== "aquarius")).toBe(
+        true,
+      );
+      expect(await scoutService.getPool("quota-aquarius-1")).not.toBeNull();
+    } finally {
+      await dataSource.query(
+        `DELETE FROM liquidity_pools WHERE id LIKE 'quota-%'`,
+      );
+      await dataSource.query(
+        `UPDATE liquidity_pools SET "isActive" = true WHERE protocol = 'aquarius'`,
+      );
+    }
+  });
+
   it("isolates same Classic sourcePoolId across testnet & mainnet, handles concurrent upserts, and backfills legacy Classic rows", async () => {
     const sharedSourceId =
       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
