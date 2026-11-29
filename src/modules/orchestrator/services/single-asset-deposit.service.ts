@@ -15,12 +15,14 @@ import {
 } from "@stellar/stellar-sdk";
 import { appConfig } from "../../../config/app.config";
 import { BuildSingleAssetDepositDto } from "../dto/single-asset-request.dto";
-import { planSingleAssetDeposit } from "./single-asset.calculator";
+import {
+  ceil7,
+  floor7,
+  planSingleAssetDeposit,
+} from "./single-asset.calculator";
 
 const BASE_RESERVE = 0.5;
 const FEE_PER_OP = "1000";
-// Swap output can differ from the pool-only model when a better route exists (order book, other pools).
-const ROUTE_TOLERANCE = 0.01;
 
 const fmt = (n: number) => n.toFixed(7);
 const price = (n: number) => n.toPrecision(12);
@@ -162,17 +164,43 @@ export class SingleAssetDepositService {
       // dest trustline = 1 subentry, LP share trustline = 2 subentries
       newSubentries: (hasDestTrustline ? 0 : 1) + (hasLpTrustline ? 0 : 2),
     });
-    await this.assertDirectRoute(
+    const quote = await this.quoteSwap(
       horizon,
       source,
       dest,
       plan.receiveAmount,
-      plan.swapAmount,
     );
+    const sendMax = ceil7(quote.spend * (1 + slippageBps / 10_000));
+    const maxDepositIn = floor7(floor7(dto.amount) - sendMax);
+    if (maxDepositIn <= 0) {
+      throw new BadRequestException(
+        "Swap quote leaves no source balance for the deposit",
+      );
+    }
 
-    // Pool price after our own swap, as A per B, with room for small moves before the tx lands.
-    const priceAB = sourceIsA ? plan.priceAfter : 1 / plan.priceAfter;
-    const tol = Math.max(slippageBps / 10000, 0.005) * 2;
+    const spot = source.reserve / dest.reserve;
+    // Horizon's path gives the assets, but not how liquidity is split between
+    // the selected pool and other venues. Allow the pool's unchanged quote
+    // and its modeled price if it supplies the entire swap.
+    const spotAB = sourceIsA ? spot : 1 / spot;
+    const movedAB = sourceIsA ? plan.priceAfter : 1 / plan.priceAfter;
+    const tol = Math.max(slippageBps / 10_000, 0.005) * 2;
+    const minPrice = Math.min(spotAB, movedAB) * (1 - tol);
+    const maxPrice = Math.max(spotAB, movedAB) * (1 + tol);
+
+    const expectedPrice =
+      quote.path.length === 0 &&
+      Math.abs(quote.spend - plan.swapAmount) <= plan.swapAmount * 0.01
+        ? plan.priceAfter
+        : spot;
+    const expectedDepositSource = Math.min(
+      maxDepositIn,
+      plan.receiveAmount * expectedPrice,
+    );
+    const expectedDepositDest = Math.min(
+      plan.receiveAmount,
+      expectedDepositSource / expectedPrice,
+    );
 
     const builder = new TransactionBuilder(
       new Account(publicKey, account.sequence),
@@ -200,20 +228,20 @@ export class SingleAssetDepositService {
       .addOperation(
         Operation.pathPaymentStrictReceive({
           sendAsset: source.asset,
-          sendMax: fmt(plan.sendMax),
+          sendMax: fmt(sendMax),
           destination: publicKey,
           destAsset: dest.asset,
           destAmount: fmt(plan.receiveAmount),
-          path: [],
+          path: quote.path,
         }),
       )
       .addOperation(
         Operation.liquidityPoolDeposit({
           liquidityPoolId: dto.poolId,
-          maxAmountA: fmt(sourceIsA ? plan.maxDepositIn : plan.receiveAmount),
-          maxAmountB: fmt(sourceIsA ? plan.receiveAmount : plan.maxDepositIn),
-          minPrice: price(priceAB * (1 - tol)),
-          maxPrice: price(priceAB * (1 + tol)),
+          maxAmountA: fmt(sourceIsA ? maxDepositIn : plan.receiveAmount),
+          maxAmountB: fmt(sourceIsA ? plan.receiveAmount : maxDepositIn),
+          minPrice: price(minPrice),
+          maxPrice: price(maxPrice),
         }),
       )
       .setTimeout(300)
@@ -225,13 +253,16 @@ export class SingleAssetDepositService {
       plan: {
         sourceAsset: source.code,
         destAsset: dest.code,
-        swapAmount: plan.swapAmount,
+        swapAmount: quote.spend,
         receiveAmount: plan.receiveAmount,
-        sendMax: plan.sendMax,
-        expectedDepositSource: plan.expectedDepositIn,
-        expectedDepositDest: plan.receiveAmount,
-        priceImpactPct: plan.priceImpactPct,
-        estimatedLeftoverSource: plan.estimatedLeftoverIn,
+        sendMax,
+        expectedDepositSource,
+        expectedDepositDest,
+        priceImpactPct: (quote.spend / plan.receiveAmount / spot - 1) * 100,
+        estimatedLeftoverSource: Math.max(
+          0,
+          dto.amount - quote.spend - expectedDepositSource,
+        ),
         slippageBps,
         addsTrustlines,
       },
@@ -272,33 +303,30 @@ export class SingleAssetDepositService {
     }
   }
 
-  /**
-   * The maths assumes the swap runs against this pool only. If Horizon's best route is different
-   * (order book, other pools) the pool ratio would not shift the way we priced the deposit for.
-   */
-  private async assertDirectRoute(
+  private async quoteSwap(
     horizon: Horizon.Server,
     source: PoolSide,
     dest: PoolSide,
     receiveAmount: number,
-    expectedSpend: number,
-  ) {
+  ): Promise<{ spend: number; path: Asset[] }> {
     const res = await horizon
       .strictReceivePaths([source.asset], dest.asset, fmt(receiveAmount))
       .call();
     const best = res.records
-      .slice()
+      .filter(
+        (record) =>
+          Number.isFinite(Number(record.source_amount)) &&
+          Number(record.source_amount) > 0,
+      )
       .sort((a, b) => Number(a.source_amount) - Number(b.source_amount))[0];
-
     if (!best) {
       throw new BadRequestException("No swap route found for this pair");
     }
-    const quoted = Number(best.source_amount);
-    const off = Math.abs(quoted - expectedSpend) / expectedSpend;
-    if (best.path.length > 0 || off > ROUTE_TOLERANCE) {
-      throw new BadRequestException(
-        "The best swap route does not go through this pool alone, so a single-asset deposit is not supported for this pair yet",
-      );
-    }
+    const path = best.path.map((hop) =>
+      hop.asset_type === "native"
+        ? Asset.native()
+        : new Asset(hop.asset_code, hop.asset_issuer),
+    );
+    return { spend: Number(best.source_amount), path };
   }
 }

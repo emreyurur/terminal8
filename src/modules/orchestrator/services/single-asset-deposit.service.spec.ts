@@ -136,13 +136,42 @@ describe("SingleAssetDepositService", () => {
     await expect(build({ poolError: true })).rejects.toThrow(/Pool not found/);
   });
 
-  it("refuses when the best route is not the pool alone", async () => {
+  it("builds an atomic 25 USDC deposit without EURC using a quoted multi-hop route", async () => {
     const { service } = makeService({
-      paths: [{ source_amount: "10", path: [{ asset_code: "USDC" }] }],
+      pool: {
+        type: "constant_product",
+        fee_bp: 30,
+        reserves: [
+          { asset: `EURC:${ISSUER}`, amount: "10000" },
+          { asset: `USDC:${ISSUER}`, amount: "11000" },
+        ],
+      },
+      balances: [
+        { asset_type: "native", balance: "100" },
+        { asset_code: "USDC", asset_issuer: ISSUER, balance: "25" },
+      ],
+      paths: [{ source_amount: "12.10", path: [{ asset_type: "native" }] }],
     });
-    await expect(service.build(USER, dto)).rejects.toThrow(
-      /does not go through this pool alone/,
+
+    const result = await service.build(USER, {
+      poolId: POOL_ID,
+      sourceAsset: "USDC",
+      amount: 25,
+    });
+    const tx: any = TransactionBuilder.fromXDR(result.xdr, PASSPHRASE);
+    const [trust, , swap, deposit] = tx.operations;
+    expect(trust.line.getCode()).toBe("EURC");
+    expect(swap.type).toBe("pathPaymentStrictReceive");
+    expect(swap.path[0].isNative()).toBe(true);
+    expect(deposit.type).toBe("liquidityPoolDeposit");
+    expect(Number(deposit.maxAmountA)).toBe(Number(swap.destAmount));
+    expect(Number(swap.sendMax) + Number(deposit.maxAmountB)).toBeCloseTo(
+      25,
+      7,
     );
+    expect(Number(deposit.minPrice)).toBeLessThan(10000 / 11000);
+    expect(Number(deposit.maxPrice)).toBeGreaterThan(10000 / 11000);
+    expect(result.plan.swapAmount).toBe(12.1);
   });
 
   it("caps slippage at the configured maximum", async () => {
