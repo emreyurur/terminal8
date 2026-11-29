@@ -15,17 +15,35 @@ export class TrustScorer {
   ) {}
 
   async score(pool: LiquidityPool): Promise<number> {
-    const scoreA = await this.scoreAsset(pool.assetACode, pool.assetAIssuer);
-    const scoreB = await this.scoreAsset(pool.assetBCode, pool.assetBIssuer);
+    const scoreA = await this.scoreAsset(
+      pool.assetACode,
+      pool.assetAIssuer,
+      pool.assetAContractId,
+    );
+    const scoreB = await this.scoreAsset(
+      pool.assetBCode,
+      pool.assetBIssuer,
+      pool.assetBContractId,
+    );
     return (scoreA + scoreB) / 2;
   }
 
   private async scoreAsset(
     code: string,
     issuer: string | null,
+    contractId: string | null = null,
   ): Promise<number> {
-    if (!issuer) {
+    if (!issuer && !contractId) {
       return 100; // Native XLM is fully trusted
+    }
+
+    // Soroban token contracts do not have Classic Stellar issuers or trustlines.
+    if (contractId && !issuer) {
+      return code === "XLM" ? 100 : 50;
+    }
+
+    if (!issuer) {
+      return 50;
     }
 
     // 1. StellarExpert verified list cache check

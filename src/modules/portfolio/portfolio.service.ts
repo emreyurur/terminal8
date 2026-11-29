@@ -1,4 +1,9 @@
-import { Injectable } from "@nestjs/common";
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { UserPosition } from "./entities/user-position.entity";
@@ -6,7 +11,6 @@ import { PnlCalculator } from "./pnl.calculator";
 import { PortfolioResponseDto } from "./dto/portfolio-response.dto";
 import { ScoutService } from "../scout/scout.service";
 import { HorizonClient } from "../scout/horizon/horizon.client";
-import { Logger } from "@nestjs/common";
 import { HistoryService } from "../history/history.service";
 import { OracleService } from "../oracle/oracle.service";
 import { OracleAsset } from "../oracle/oracle.types";
@@ -43,7 +47,8 @@ export class PortfolioService {
     for (const position of positions) {
       if (parseFloat(position.sharesOwned) === 0) continue;
 
-      const pool = await this.scoutService.getPool(position.poolId);
+      const pool =
+        position.pool ?? (await this.scoutService.getPool(position.poolId));
       if (!pool) continue;
 
       const metrics = await this.pnlCalculator.calculatePositionMetrics(
@@ -84,6 +89,18 @@ export class PortfolioService {
         where: { userPublicKey: publicKey },
       });
 
+      const allPoolIds = Array.from(
+        new Set([
+          ...dbPositions.map((p) => p.poolId),
+          ...lpBalances.map((b) => b.liquidity_pool_id!),
+        ]),
+      );
+      const costBasisByPool =
+        await this.historyService.calculateBatchUserCostBasis(
+          publicKey,
+          allPoolIds,
+        );
+
       // Update existing positions
       for (const pos of dbPositions) {
         const onChainMatch = lpBalances.find(
@@ -91,11 +108,10 @@ export class PortfolioService {
         );
         const actualShares = onChainMatch ? onChainMatch.balance : "0";
 
-        // Always sync cost basis from exact history
-        const costBasis = await this.historyService.calculateUserCostBasis(
-          publicKey,
-          pos.poolId,
-        );
+        const costBasis = costBasisByPool.get(pos.poolId) ?? {
+          costBasisA: "0",
+          costBasisB: "0",
+        };
 
         let changed = false;
         if (pos.sharesOwned !== actualShares) {
@@ -131,10 +147,9 @@ export class PortfolioService {
             );
           }
           if (poolExists) {
-            const costBasis = await this.historyService.calculateUserCostBasis(
-              publicKey,
+            const costBasis = costBasisByPool.get(
               onChain.liquidity_pool_id!,
-            );
+            ) ?? { costBasisA: "0", costBasisB: "0" };
 
             const newPos = this.positionRepository.create({
               userPublicKey: publicKey,
@@ -158,14 +173,43 @@ export class PortfolioService {
 
   // Frontend'den başarılı işlem sonrasında webhook/callback geldiğinde çağrılır
   async syncPosition(publicKey: string, poolId: string, txHash?: string) {
+    let indexedCount = 0;
+
     if (txHash) {
-      this.logger.log(`Syncing single transaction ${txHash} for pool ${poolId}`);
-      await this.historyService.syncSingleTransaction(txHash, poolId);
+      this.logger.log(
+        `Syncing single transaction ${txHash} for pool ${poolId}`,
+      );
+      const syncResult = await this.historyService.syncSingleTransaction(
+        txHash,
+        poolId,
+        publicKey,
+      );
+
+      if (syncResult.status === "invalid") {
+        throw new BadRequestException(
+          syncResult.reason || "Invalid or unmatched transaction",
+        );
+      }
+
+      if (syncResult.status === "retryable_error") {
+        throw new ServiceUnavailableException(
+          syncResult.reason ||
+            "Temporary Horizon error while verifying transaction",
+        );
+      }
+
+      indexedCount = syncResult.indexedCount;
     }
     // İşlem başarılı olduktan sonra doğrudan ağdan en güncel havuz ve bakiye bilgilerini çekiyoruz.
     // Frontend'in gönderdiği tahmini "10.0" share gibi değerleri eklemek Interest Earned bug'ına yol açıyor.
     await this.scoutService.forceFetchPool(poolId);
     await this.syncBlockchainBalances(publicKey);
+
+    return {
+      success: true,
+      status: "synced" as const,
+      indexedCount,
+    };
   }
 
   async getLendingDashboard(publicKey: string) {
@@ -173,35 +217,47 @@ export class PortfolioService {
     const allPools = await this.scoutService.getPools(1, 1000);
     let marketSizeUsd = 0;
 
-    // Gather all unique assets across pools to batch fetch prices
+    const unpricedPools = [];
     const oracleAssetsMap = new Map<string, OracleAsset>();
+
     for (const pool of allPools.data || []) {
-      oracleAssetsMap.set(
-        `${pool.assetACode}:${pool.assetAIssuer || "native"}`,
-        { code: pool.assetACode, issuer: pool.assetAIssuer },
-      );
-      oracleAssetsMap.set(
-        `${pool.assetBCode}:${pool.assetBIssuer || "native"}`,
-        { code: pool.assetBCode, issuer: pool.assetBIssuer },
-      );
+      if (pool.tvlUsd !== null && pool.tvlUsd !== undefined) {
+        const verifiedTvl = parseFloat(pool.tvlUsd);
+        if (Number.isFinite(verifiedTvl) && verifiedTvl >= 0) {
+          marketSizeUsd += verifiedTvl;
+        }
+        continue;
+      }
+
+      const assetA: OracleAsset = {
+        code: pool.assetACode,
+        issuer: pool.assetAIssuer,
+        contractId: pool.assetAContractId,
+      };
+      const assetB: OracleAsset = {
+        code: pool.assetBCode,
+        issuer: pool.assetBIssuer,
+        contractId: pool.assetBContractId,
+      };
+      oracleAssetsMap.set(this.oracleService.buildCacheKey(assetA), assetA);
+      oracleAssetsMap.set(this.oracleService.buildCacheKey(assetB), assetB);
+      unpricedPools.push({ pool, assetA, assetB });
     }
-    const prices = await this.oracleService.getBatchUsdPrices(
-      Array.from(oracleAssetsMap.values()),
-    );
 
-    for (const pool of allPools.data || []) {
-      const reserveA = parseFloat(pool.reserveA) || 0;
-      const reserveB = parseFloat(pool.reserveB) || 0;
+    if (unpricedPools.length > 0) {
+      const prices = await this.oracleService.getBatchUsdPrices(
+        Array.from(oracleAssetsMap.values()),
+      );
 
-      const priceA = prices.get(pool.assetACode) || 0;
-      const priceB = prices.get(pool.assetBCode) || 0;
-
-      if (priceA > 0 && priceB > 0) {
+      for (const { pool, assetA, assetB } of unpricedPools) {
+        const priceA = prices.get(this.oracleService.buildCacheKey(assetA));
+        const priceB = prices.get(this.oracleService.buildCacheKey(assetB));
+        if (priceA === undefined || priceB === undefined) {
+          continue; // Never assume 2x TVL when one side lacks a verified price
+        }
+        const reserveA = parseFloat(pool.reserveA) || 0;
+        const reserveB = parseFloat(pool.reserveB) || 0;
         marketSizeUsd += reserveA * priceA + reserveB * priceB;
-      } else if (priceA > 0) {
-        marketSizeUsd += reserveA * priceA * 2;
-      } else if (priceB > 0) {
-        marketSizeUsd += reserveB * priceB * 2;
       }
     }
 
@@ -217,10 +273,16 @@ export class PortfolioService {
     let totalPnlUsd = 0;
     const assets = [];
 
-    for (const position of positions) {
-      if (parseFloat(position.sharesOwned) === 0) continue;
+    const activePositions = positions.filter(
+      (p) => parseFloat(p.sharesOwned) !== 0,
+    );
+    const riskByPool = await this.riskService.getRiskByPoolIds(
+      activePositions.map((p) => p.poolId),
+    );
 
-      const pool = await this.scoutService.getPool(position.poolId);
+    for (const position of activePositions) {
+      const pool =
+        position.pool ?? (await this.scoutService.getPool(position.poolId));
       if (!pool) continue;
 
       const metrics = await this.pnlCalculator.calculatePositionMetrics(
@@ -231,7 +293,7 @@ export class PortfolioService {
       vaultDepositsUsd += metrics.currentValueUsd;
       totalPnlUsd += metrics.pnlUsd;
 
-      const riskData = await this.riskService.getRiskByPoolId(pool.id);
+      const riskData = riskByPool.get(pool.id);
 
       assets.push({
         poolId: position.poolId,
@@ -280,20 +342,20 @@ export class PortfolioService {
     );
 
     const chartData = [];
+    let costBasisA = 0;
+    let costBasisB = 0;
+    let totalShares = 0;
+    let txIndex = 0;
 
     for (const snapshot of snapshots) {
       const snapshotTime = new Date(snapshot.snapshotAt).getTime();
 
-      let costBasisA = 0;
-      let costBasisB = 0;
-      let totalShares = 0;
-
-      for (const tx of history) {
+      while (txIndex < history.length) {
+        const tx = history[txIndex];
         const txTime = new Date(tx.occurredAt).getTime();
         if (txTime > snapshotTime) break;
 
         const shares = parseFloat(tx.sharesAmount || "0");
-        // We only care about DEPOSIT and WITHDRAW for cost basis
         if (tx.type === "DEPOSIT" && shares > 0) {
           costBasisA += parseFloat(tx.amountA || "0");
           costBasisB += parseFloat(tx.amountB || "0");
@@ -307,6 +369,7 @@ export class PortfolioService {
           costBasisB *= remainingRatio;
           totalShares = Math.max(0, totalShares - shares);
         }
+        txIndex++;
       }
 
       const totalPoolShares = parseFloat(snapshot.totalShares || "0");

@@ -28,5 +28,5 @@ COPY --from=builder /app/dist ./dist
 # Expose port
 EXPOSE 3000
 
-# Start application
-CMD ["npm", "run", "start:prod"]
+# Run database migrations first; abort startup if migration fails
+CMD ["sh", "-c", "npm run migration:run:prod && npm run start:prod"]

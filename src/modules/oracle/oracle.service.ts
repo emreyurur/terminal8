@@ -6,6 +6,8 @@ import { OracleAsset, PriceData } from "./oracle.types";
 import {
   ORACLE_CACHE_PREFIX,
   SEP40_DEFAULT_DECIMALS,
+  TESTNET_USDC_ISSUER,
+  TESTNET_XLM_USDC_POOL_ID,
 } from "./oracle.constants";
 import { resolveSacAddress, toReflectorParam } from "./sac-resolver";
 import {
@@ -126,23 +128,125 @@ export class OracleService implements OnModuleInit {
     }
   }
 
+  buildCacheKey(asset: OracleAsset): string {
+    const network = this.config.isMainnet ? "mainnet" : "testnet";
+    if (asset.contractId) {
+      return `${ORACLE_CACHE_PREFIX}:${network}:soroban:${asset.contractId}`;
+    }
+    if (asset.issuer) {
+      return `${ORACLE_CACHE_PREFIX}:${network}:classic:${asset.code}:${asset.issuer}`;
+    }
+    return `${ORACLE_CACHE_PREFIX}:${network}:native`;
+  }
+
   private async fetchAndCacheSinglePrice(asset: OracleAsset): Promise<void> {
-    const sacAddress = resolveSacAddress(
+    const isSorobanToken = Boolean(asset.contractId);
+    const targetAddress = asset.contractId
+      ? asset.contractId
+      : resolveSacAddress(
+          asset.code,
+          asset.issuer ?? null,
+          this.config.networkPassphrase,
+        );
+
+    let priceData = await this.fetchPriceFromChain(
+      targetAddress,
       asset.code,
-      asset.issuer,
-      this.config.networkPassphrase,
+      isSorobanToken,
     );
-    const priceData = await this.fetchPriceFromChain(sacAddress, asset.code);
+
+    if (!priceData && !this.config.isMainnet) {
+      priceData = await this.fetchTestnetFallbackPrice(asset);
+    }
 
     if (priceData) {
-      const cacheKey = `${ORACLE_CACHE_PREFIX}:${asset.code}:${asset.issuer ?? "native"}`;
+      const cacheKey = this.buildCacheKey(asset);
       await this.redis.set(cacheKey, priceData, this.config.oracleStaleTtl);
+    }
+  }
+
+  /**
+   * Testnet-only valuation fallback when Reflector Testnet returns null.
+   * Scoped strictly to `!isMainnet` and exact asset identity:
+   * - Verified Testnet USDC issuer -> $1.00 Testnet stablecoin peg assumption
+   * - Native XLM -> live Horizon Testnet XLM/USDC Classic pool reserve ratio
+   */
+  private async fetchTestnetFallbackPrice(
+    asset: OracleAsset,
+  ): Promise<PriceData | null> {
+    if (this.config.isMainnet || asset.contractId) {
+      return null;
+    }
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+
+    if (asset.code === "USDC" && asset.issuer === TESTNET_USDC_ISSUER) {
+      return {
+        price: 1,
+        timestamp: nowSeconds,
+        ageSeconds: 0,
+      };
+    }
+
+    if (asset.code === "XLM" && !asset.issuer) {
+      return this.fetchTestnetXlmPriceFromHorizonPool(nowSeconds);
+    }
+
+    return null;
+  }
+
+  private async fetchTestnetXlmPriceFromHorizonPool(
+    nowSeconds: number,
+  ): Promise<PriceData | null> {
+    const horizonUrl = (
+      this.config.horizonUrl ?? "https://horizon-testnet.stellar.org"
+    ).replace(/\/+$/, "");
+
+    try {
+      const response = await fetch(
+        `${horizonUrl}/liquidity_pools/${TESTNET_XLM_USDC_POOL_ID}`,
+      );
+      if (!response.ok) {
+        return null;
+      }
+
+      const pool = (await response.json()) as {
+        reserves?: Array<{ asset: string; amount: string }>;
+      };
+      const reserves = pool.reserves ?? [];
+      const xlmReserve = reserves.find((r) => r.asset === "native");
+      const usdcReserve = reserves.find(
+        (r) => r.asset === `USDC:${TESTNET_USDC_ISSUER}`,
+      );
+
+      const xlmAmount = xlmReserve ? parseFloat(xlmReserve.amount) : 0;
+      const usdcAmount = usdcReserve ? parseFloat(usdcReserve.amount) : 0;
+      if (
+        !Number.isFinite(xlmAmount) ||
+        !Number.isFinite(usdcAmount) ||
+        xlmAmount <= 0 ||
+        usdcAmount <= 0
+      ) {
+        return null;
+      }
+
+      return {
+        price: usdcAmount / xlmAmount,
+        timestamp: nowSeconds,
+        ageSeconds: 0,
+      };
+    } catch (err) {
+      this.logger.warn(
+        `Testnet Horizon XLM/USDC fallback failed: ${(err as Error).message}`,
+      );
+      return null;
     }
   }
 
   private async fetchPriceFromChain(
     sacAddress: string,
     assetCode: string,
+    forceStellarAddress = false,
   ): Promise<PriceData | null> {
     try {
       const contract = new Contract(this.config.reflectorContractId);
@@ -151,6 +255,7 @@ export class OracleService implements OnModuleInit {
         sacAddress,
         assetCode,
         this.config.isMainnet,
+        forceStellarAddress,
       );
 
       // Dummy account
@@ -213,23 +318,22 @@ export class OracleService implements OnModuleInit {
   async getUsdPrice(
     assetCode: string,
     issuer?: string | null,
+    contractId?: string | null,
   ): Promise<number | null> {
-    const cacheKey = `${ORACLE_CACHE_PREFIX}:${assetCode}:${issuer ?? "native"}`;
+    const asset: OracleAsset = { code: assetCode, issuer, contractId };
+    const cacheKey = this.buildCacheKey(asset);
 
     if (!this.dynamicallyRequestedAssets.has(cacheKey)) {
-      this.dynamicallyRequestedAssets.set(cacheKey, {
-        code: assetCode,
-        issuer,
-      });
+      this.dynamicallyRequestedAssets.set(cacheKey, asset);
     }
 
     let priceData = await this.redis.get<PriceData>(cacheKey);
 
     if (!priceData) {
       this.logger.verbose(
-        `No cached price for ${assetCode}. Fetching from Oracle synchronously...`,
+        `No cached price for ${cacheKey}. Fetching from Oracle synchronously...`,
       );
-      await this.fetchAndCacheSinglePrice({ code: assetCode, issuer });
+      await this.fetchAndCacheSinglePrice(asset);
       priceData = await this.redis.get<PriceData>(cacheKey);
 
       if (!priceData) {
@@ -245,10 +349,10 @@ export class OracleService implements OnModuleInit {
    */
   async getBatchUsdPrices(assets: OracleAsset[]): Promise<Map<string, number>> {
     const prices = new Map<string, number>();
-    const keys = [];
+    const keys: string[] = [];
 
     for (const a of assets) {
-      const key = `${ORACLE_CACHE_PREFIX}:${a.code}:${a.issuer ?? "native"}`;
+      const key = this.buildCacheKey(a);
       keys.push(key);
 
       if (!this.dynamicallyRequestedAssets.has(key)) {
@@ -263,7 +367,7 @@ export class OracleService implements OnModuleInit {
     for (let i = 0; i < results.length; i++) {
       const priceData = results[i];
       if (priceData) {
-        prices.set(assets[i].code, priceData.price);
+        prices.set(keys[i], priceData.price);
       }
     }
 
@@ -285,7 +389,7 @@ export class OracleService implements OnModuleInit {
     const allAssetsMap = new Map<string, OracleAsset>();
 
     for (const a of baseAssets) {
-      allAssetsMap.set(`${a.code}:${a.issuer ?? "native"}`, a);
+      allAssetsMap.set(this.buildCacheKey(a), a);
     }
 
     for (const [key, a] of this.dynamicallyRequestedAssets.entries()) {

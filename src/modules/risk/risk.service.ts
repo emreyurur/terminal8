@@ -1,6 +1,6 @@
 import { Injectable, Inject, Logger, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { In, Repository } from "typeorm";
 import { ConfigType } from "@nestjs/config";
 import { appConfig } from "../../config/app.config";
 import { RiskScore } from "./entities/risk-score.entity";
@@ -45,44 +45,48 @@ export class RiskService {
 
     // Eğer snapshot yoksa, pool reserve'lerinden anlık TVL tahmini yap
     // (Dummy fiyat: henüz gerçek oracle yok, ama en azından 0'dan büyük bir değer üretir)
-    let tvlUsd: number;
-    let volume24hUsd: number;
+    let tvlUsd: number | null = null;
+    let volume24hUsd: number | null = null;
 
-    if (latestSnapshot?.tvlUsd) {
+    if (
+      latestSnapshot?.tvlUsd !== null &&
+      latestSnapshot?.tvlUsd !== undefined
+    ) {
       tvlUsd = parseFloat(latestSnapshot.tvlUsd);
-      volume24hUsd = latestSnapshot.volume24hUsd
-        ? parseFloat(latestSnapshot.volume24hUsd)
-        : 0;
+      volume24hUsd =
+        latestSnapshot.volume24hUsd !== null &&
+        latestSnapshot.volume24hUsd !== undefined
+          ? parseFloat(latestSnapshot.volume24hUsd)
+          : null;
+    } else if (pool.tvlUsd !== null && pool.tvlUsd !== undefined) {
+      tvlUsd = parseFloat(pool.tvlUsd);
+      volume24hUsd =
+        pool.volume24hUsd !== null && pool.volume24hUsd !== undefined
+          ? parseFloat(pool.volume24hUsd)
+          : null;
     } else {
-      // Snapshot yoksa veya tvlUsd hesaplanmamışsa reserve'lerden ve oracle'dan tahmin et
       const reserveA = parseFloat(pool.reserveA) || 0;
       const reserveB = parseFloat(pool.reserveB) || 0;
 
       const priceA = await this.oracleService.getUsdPrice(
         pool.assetACode,
         pool.assetAIssuer,
+        pool.assetAContractId,
       );
       const priceB = await this.oracleService.getUsdPrice(
         pool.assetBCode,
         pool.assetBIssuer,
+        pool.assetBContractId,
       );
 
-      if (priceA && priceB) {
+      if (priceA !== null && priceB !== null) {
         tvlUsd = reserveA * priceA + reserveB * priceB;
-      } else if (priceA) {
-        // Assume symmetric pool (50/50 value)
-        tvlUsd = reserveA * priceA * 2;
-      } else if (priceB) {
-        tvlUsd = reserveB * priceB * 2;
-      } else {
-        tvlUsd = 0; // Eğer Oracle'da fiyat yoksa TVL hesaplanamaz
       }
-
-      volume24hUsd = 0;
+      volume24hUsd = null;
     }
 
     const trustScore = await this.trustScorer.score(pool);
-    const tvlScore = this.tvlScorer.score(tvlUsd);
+    const tvlScore = tvlUsd !== null ? this.tvlScorer.score(tvlUsd) : 0;
     const volatilityScore = await this.volatilityScorer.score(poolId);
     const { apy, score: apyScore } = this.apyCalculator.calculate(
       volume24hUsd,
@@ -91,16 +95,22 @@ export class RiskService {
     );
 
     const weights = this.config.riskWeights;
-    const compositeScore =
+    const rawCompositeScore =
       trustScore * weights.trust +
       tvlScore * weights.tvl +
       volatilityScore * weights.volatility +
       apyScore * weights.apy;
 
+    // High estimated APY alone cannot raise health/composite score when TVL is missing or too low.
+    const compositeScore =
+      tvlUsd === null || tvlScore <= 10
+        ? Math.min(rawCompositeScore, 33)
+        : rawCompositeScore;
+
     let riskLevel = RISK_LEVELS.MEDIUM;
     if (compositeScore >= 67) riskLevel = RISK_LEVELS.LOW;
     else if (compositeScore <= 33 || tvlScore <= 10)
-      riskLevel = RISK_LEVELS.HIGH; // Force high risk if very low TVL
+      riskLevel = RISK_LEVELS.HIGH;
 
     let riskRecord = await this.riskRepository.findOne({ where: { poolId } });
     if (!riskRecord) {
@@ -116,11 +126,30 @@ export class RiskService {
     riskRecord.estimatedApy = apy;
     riskRecord.calculatedAt = new Date();
 
-    return this.riskRepository.save(riskRecord);
+    const saved = await this.riskRepository.save(riskRecord);
+    if (typeof this.scoutService.updateHealthScore === "function") {
+      await this.scoutService.updateHealthScore(poolId, compositeScore);
+    }
+    return saved;
   }
 
   async getRiskByPoolId(poolId: string): Promise<RiskScore | null> {
     return this.riskRepository.findOne({ where: { poolId } });
+  }
+
+  async getRiskByPoolIds(poolIds: string[]): Promise<Map<string, RiskScore>> {
+    const map = new Map<string, RiskScore>();
+    if (poolIds.length === 0) {
+      return map;
+    }
+
+    const records = await this.riskRepository.find({
+      where: { poolId: In(poolIds) },
+    });
+    for (const record of records) {
+      map.set(record.poolId, record);
+    }
+    return map;
   }
 
   async getPoolsByRiskLevel(

@@ -27,4 +27,8 @@ dist-ssr
 
 # Rust / Soroban Contract
 /contracts/**/target/
-**/*.rs.bk
+**/*.rs.bk
+
+# Local planning & verification docs
+docs/
+

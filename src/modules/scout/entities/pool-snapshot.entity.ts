@@ -23,22 +23,22 @@ export class PoolSnapshot {
   pool: LiquidityPool;
 
   @Column("decimal", {
-    precision: 20,
-    scale: 7,
+    precision: 48,
+    scale: 18,
     transformer: decimalTransformer,
   })
   reserveA: string;
 
   @Column("decimal", {
-    precision: 20,
-    scale: 7,
+    precision: 48,
+    scale: 18,
     transformer: decimalTransformer,
   })
   reserveB: string;
 
   @Column("decimal", {
-    precision: 20,
-    scale: 7,
+    precision: 48,
+    scale: 18,
     transformer: decimalTransformer,
   })
   totalShares: string;

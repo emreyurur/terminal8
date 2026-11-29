@@ -1,6 +1,7 @@
 export interface OracleAsset {
   code: string;
   issuer?: string | null;
+  contractId?: string | null;
 }
 
 export interface PriceData {

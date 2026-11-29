@@ -232,15 +232,31 @@ export class HorizonClient {
     return { records, hasMore: records.length >= limit };
   }
 
-  async fetchTransactionOperations(txHash: string): Promise<any[]> {
+  async fetchTransactionOperations(txHash: string): Promise<any[] | null> {
+    const records: any[] = [];
+    let nextUrl: string | null = `/transactions/${txHash}/operations?limit=200`;
+
     try {
-      const response = await this.axios.get(`/transactions/${txHash}/operations`, {
-        params: { limit: 200 },
-      });
-      return response.data._embedded.records;
+      while (nextUrl) {
+        const response =
+          await this.axios.get<HorizonPaginatedResponse<any>>(nextUrl);
+        const batch = response.data._embedded?.records ?? [];
+        records.push(...batch);
+
+        if (batch.length < 200 || !response.data._links?.next?.href) {
+          break;
+        }
+        nextUrl = response.data._links.next.href;
+      }
+      return records;
     } catch (error) {
-      this.logger.error(`Failed to fetch operations for tx ${txHash}: ${error.message}`);
-      return [];
+      if (error.response?.status === 404) {
+        return null;
+      }
+      this.logger.error(
+        `Failed to fetch operations for tx ${txHash}: ${error.message}`,
+      );
+      throw error;
     }
   }
 }

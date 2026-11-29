@@ -1,15 +1,33 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Inject } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, DataSource } from "typeorm";
+import { InjectQueue } from "@nestjs/bullmq";
+import { Queue } from "bullmq";
+import { Repository, DataSource, In } from "typeorm";
 import {
   TransactionHistory,
   TransactionType,
 } from "./entities/transaction-history.entity";
 import { PoolIndexerState } from "./entities/pool-indexer-state.entity";
 import { HorizonClient } from "../scout/horizon/horizon.client";
-import { Inject } from "@nestjs/common";
 import { appConfig } from "../../config/app.config";
 import { ConfigType } from "@nestjs/config";
+import { parseLiquidityPoolOperation } from "./history-operation.parser";
+
+export type SyncSingleTxStatus = "synced" | "invalid" | "retryable_error";
+
+export interface SyncSingleTxResult {
+  readonly status: SyncSingleTxStatus;
+  readonly indexedCount: number;
+  readonly reason?: string;
+}
+
+export interface BatchJobEnqueueResult {
+  readonly queued: boolean;
+  readonly status: "queued" | "already_running";
+  readonly jobId: string;
+}
+
+const MANUAL_HISTORY_SYNC_JOB_ID = "manual-sync-transactions";
 
 @Injectable()
 export class HistoryService {
@@ -23,6 +41,7 @@ export class HistoryService {
     private readonly dataSource: DataSource,
     private readonly horizonClient: HorizonClient,
     @Inject(appConfig.KEY) private config: ConfigType<typeof appConfig>,
+    @InjectQueue("history-indexer") private readonly indexerQueue: Queue,
   ) {}
 
   async logTransaction(
@@ -62,80 +81,98 @@ export class HistoryService {
     }
   }
 
-  async syncSingleTransaction(txHash: string, expectedPoolId: string) {
+  async syncSingleTransaction(
+    txHash: string,
+    expectedPoolId: string,
+    expectedUserPublicKey?: string,
+  ): Promise<SyncSingleTxResult> {
+    let records: any[] | null;
     try {
-      const records = await this.horizonClient.fetchTransactionOperations(txHash);
-      if (!records || records.length === 0) return;
-
-      const transactionsToInsert: any[] = [];
-
-      for (const op of records) {
-        let txType: TransactionType;
-        let assetA = "";
-        let amountA = "";
-        let assetB = "";
-        let amountB = "";
-        let sharesAmount = "0";
-
-        if (op.type === "liquidity_pool_deposit") {
-          txType = TransactionType.DEPOSIT;
-          const depOp = op as any;
-          if (depOp.liquidity_pool_id !== expectedPoolId) continue;
-          sharesAmount = depOp.shares_received || "0";
-          const reserves = depOp.reserves_deposited || depOp.reserves_max;
-          if (reserves && reserves.length === 2) {
-            assetA = reserves[0].asset || "XLM";
-            amountA = reserves[0].amount;
-            assetB = reserves[1].asset || "XLM";
-            amountB = reserves[1].amount;
-          }
-        } else if (op.type === "liquidity_pool_withdraw") {
-          txType = TransactionType.WITHDRAW;
-          const witOp = op as any;
-          if (witOp.liquidity_pool_id !== expectedPoolId) continue;
-          sharesAmount = witOp.shares || "0";
-          const reserves = witOp.reserves_received || witOp.reserves_min;
-          if (reserves && reserves.length === 2) {
-            assetA = reserves[0].asset || "XLM";
-            amountA = reserves[0].amount;
-            assetB = reserves[1].asset || "XLM";
-            amountB = reserves[1].amount;
-          }
-        } else {
-          continue;
-        }
-
-        if (assetA && assetA.includes(":")) assetA = assetA.split(":")[0];
-        if (assetB && assetB.includes(":")) assetB = assetB.split(":")[0];
-
-        transactionsToInsert.push({
-          operationId: op.id,
-          occurredAt: new Date(op.created_at),
-          sharesAmount,
-          userPublicKey: op.source_account,
-          poolId: expectedPoolId,
-          type: txType,
-          assetA: assetA || "Unknown",
-          amountA: amountA || "0",
-          assetB: assetB,
-          amountB: amountB,
-          tx: op.transaction_hash,
-        });
-      }
-
-      if (transactionsToInsert.length > 0) {
-        await this.historyRepository
-          .createQueryBuilder()
-          .insert()
-          .into(TransactionHistory)
-          .values(transactionsToInsert)
-          .orIgnore()
-          .execute();
-        this.logger.debug(`Synchronously indexed ${transactionsToInsert.length} operations for tx ${txHash}`);
-      }
+      records = await this.horizonClient.fetchTransactionOperations(txHash);
     } catch (err) {
-      this.logger.error(`Error in syncSingleTransaction for tx ${txHash}: ${err.message}`);
+      const reason = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Transient Horizon error syncing tx ${txHash}: ${reason}`,
+      );
+      return { status: "retryable_error", indexedCount: 0, reason };
     }
+
+    if (!records || records.length === 0) {
+      return {
+        status: "invalid",
+        indexedCount: 0,
+        reason: "Transaction not found or contains no operations",
+      };
+    }
+
+    const transactionsToInsert = records
+      .map((op) =>
+        parseLiquidityPoolOperation(op, {
+          expectedPoolId,
+          expectedUserPublicKey,
+          allowSwaps: false,
+        }),
+      )
+      .filter(
+        (parsed): parsed is NonNullable<typeof parsed> => parsed !== null,
+      );
+
+    if (transactionsToInsert.length === 0) {
+      return {
+        status: "invalid",
+        indexedCount: 0,
+        reason:
+          "No successful matching pool operations found for user and pool",
+      };
+    }
+
+    await this.historyRepository
+      .createQueryBuilder()
+      .insert()
+      .into(TransactionHistory)
+      .values(transactionsToInsert)
+      .orIgnore()
+      .execute();
+
+    this.logger.debug(
+      `Synchronously indexed ${transactionsToInsert.length} operations for tx ${txHash}`,
+    );
+
+    return {
+      status: "synced",
+      indexedCount: transactionsToInsert.length,
+    };
+  }
+
+  async enqueueSyncTransactions(): Promise<BatchJobEnqueueResult> {
+    const existing = await this.indexerQueue.getJob(MANUAL_HISTORY_SYNC_JOB_ID);
+    if (existing) {
+      const state = await existing.getState();
+      if (state === "active" || state === "waiting" || state === "delayed") {
+        return {
+          queued: false,
+          status: "already_running",
+          jobId: MANUAL_HISTORY_SYNC_JOB_ID,
+        };
+      }
+      await existing.remove().catch(() => {});
+    }
+
+    await this.indexerQueue.add(
+      "sync-transactions",
+      {},
+      {
+        jobId: MANUAL_HISTORY_SYNC_JOB_ID,
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
+    );
+
+    return {
+      queued: true,
+      status: "queued",
+      jobId: MANUAL_HISTORY_SYNC_JOB_ID,
+    };
   }
 
   async getUserHistory(publicKey: string, limit = 50, page = 1) {
@@ -192,11 +229,15 @@ export class HistoryService {
   async syncTransactions() {
     this.logger.log("Starting historical transaction sync...");
 
-    // Fetch active tracked pools + pools that active users have interacted with
+    // Fetch active tracked Classic pools + Classic pools that active users have interacted with
     const poolsToSyncResult = await this.dataSource.query(`
-      SELECT id FROM liquidity_pools WHERE "isActive" = true
+      SELECT id FROM liquidity_pools
+      WHERE "isActive" = true AND ("protocol" = 'classic' OR "protocol" IS NULL)
       UNION
-      SELECT "poolId" as id FROM user_positions WHERE "poolId" IS NOT NULL
+      SELECT up."poolId" as id FROM user_positions up
+      LEFT JOIN liquidity_pools lp ON lp.id = up."poolId"
+      WHERE up."poolId" IS NOT NULL
+        AND (lp.id IS NULL OR lp."protocol" = 'classic' OR lp."protocol" IS NULL)
     `);
 
     const targetPoolIds: string[] = poolsToSyncResult.map((p: any) => p.id);
@@ -248,72 +289,14 @@ export class HistoryService {
             const transactionsToInsert: any[] = [];
 
             for (const op of records) {
-              let txType: TransactionType;
-              let assetA = "";
-              let amountA = "";
-              let assetB = "";
-              let amountB = "";
-              let sharesAmount = "0";
-
-              if (op.type === "liquidity_pool_deposit") {
-                txType = TransactionType.DEPOSIT;
-                const depOp = op as any;
-                sharesAmount = depOp.shares_received || "0";
-                const reserves = depOp.reserves_deposited || depOp.reserves_max;
-                if (reserves && reserves.length === 2) {
-                  assetA = reserves[0].asset || "XLM";
-                  amountA = reserves[0].amount;
-                  assetB = reserves[1].asset || "XLM";
-                  amountB = reserves[1].amount;
-                }
-              } else if (op.type === "liquidity_pool_withdraw") {
-                txType = TransactionType.WITHDRAW;
-                const witOp = op as any;
-                sharesAmount = witOp.shares || "0";
-                const reserves = witOp.reserves_received || witOp.reserves_min;
-                if (reserves && reserves.length === 2) {
-                  assetA = reserves[0].asset || "XLM";
-                  amountA = reserves[0].amount;
-                  assetB = reserves[1].asset || "XLM";
-                  amountB = reserves[1].amount;
-                }
-              } else if (
-                op.type === "path_payment_strict_send" ||
-                op.type === "path_payment_strict_receive"
-              ) {
-                txType = TransactionType.SWAP;
-                const swapOp = op as any;
-                assetA =
-                  swapOp.source_asset_type === "native"
-                    ? "XLM"
-                    : swapOp.source_asset_code;
-                amountA = swapOp.source_amount;
-                assetB =
-                  swapOp.asset_type === "native" ? "XLM" : swapOp.asset_code;
-                amountB = swapOp.amount;
-              } else {
-                lastPagingToken = op.paging_token;
-                continue;
-              }
-
-              if (assetA && assetA.includes(":")) assetA = assetA.split(":")[0];
-              if (assetB && assetB.includes(":")) assetB = assetB.split(":")[0];
-
-              transactionsToInsert.push({
-                operationId: op.id,
-                occurredAt: new Date(op.created_at),
-                sharesAmount,
-                userPublicKey: op.source_account,
-                poolId: poolId,
-                type: txType,
-                assetA: assetA || "Unknown",
-                amountA: amountA || "0",
-                assetB: assetB,
-                amountB: amountB,
-                tx: op.transaction_hash,
+              const parsed = parseLiquidityPoolOperation(op, {
+                expectedPoolId: poolId,
+                allowSwaps: true,
               });
-
-              addedCount++;
+              if (parsed) {
+                transactionsToInsert.push(parsed);
+                addedCount++;
+              }
               lastPagingToken = op.paging_token;
             }
 
@@ -362,36 +345,128 @@ export class HistoryService {
     publicKey: string,
     poolId: string,
   ): Promise<{ costBasisA: string; costBasisB: string }> {
+    const map = await this.calculateBatchUserCostBasis(publicKey, [poolId]);
+    return map.get(poolId) ?? { costBasisA: "0", costBasisB: "0" };
+  }
+
+  async calculateBatchUserCostBasis(
+    publicKey: string,
+    poolIds: string[],
+  ): Promise<Map<string, { costBasisA: string; costBasisB: string }>> {
+    const result = new Map<
+      string,
+      { costBasisA: string; costBasisB: string }
+    >();
+    if (poolIds.length === 0) {
+      return result;
+    }
+
     const history = await this.historyRepository.find({
-      where: { userPublicKey: publicKey, poolId },
+      where: {
+        userPublicKey: publicKey,
+        poolId: In(poolIds),
+      },
       order: { occurredAt: "ASC" },
     });
 
-    let costBasisA = 0;
-    let costBasisB = 0;
-    let totalShares = 0;
+    const accMap = new Map<
+      string,
+      { costBasisA: number; costBasisB: number; totalShares: number }
+    >();
 
     for (const tx of history) {
-      const shares = parseFloat(tx.sharesAmount || "0");
+      if (!tx.poolId) continue;
+      let acc = accMap.get(tx.poolId);
+      if (!acc) {
+        acc = { costBasisA: 0, costBasisB: 0, totalShares: 0 };
+        accMap.set(tx.poolId, acc);
+      }
 
+      const shares = parseFloat(tx.sharesAmount || "0");
       if (tx.type === TransactionType.DEPOSIT && shares > 0) {
-        costBasisA += parseFloat(tx.amountA || "0");
-        costBasisB += parseFloat(tx.amountB || "0");
-        totalShares += shares;
-      } else if (tx.type === TransactionType.WITHDRAW && totalShares > 0) {
+        acc.costBasisA += parseFloat(tx.amountA || "0");
+        acc.costBasisB += parseFloat(tx.amountB || "0");
+        acc.totalShares += shares;
+      } else if (tx.type === TransactionType.WITHDRAW && acc.totalShares > 0) {
         const remainingRatio = Math.max(
           0,
-          (totalShares - shares) / totalShares,
+          (acc.totalShares - shares) / acc.totalShares,
         );
-        costBasisA *= remainingRatio;
-        costBasisB *= remainingRatio;
-        totalShares = Math.max(0, totalShares - shares);
+        acc.costBasisA *= remainingRatio;
+        acc.costBasisB *= remainingRatio;
+        acc.totalShares = Math.max(0, acc.totalShares - shares);
       }
     }
 
-    return {
-      costBasisA: Math.max(0, costBasisA).toString(),
-      costBasisB: Math.max(0, costBasisB).toString(),
-    };
+    for (const poolId of poolIds) {
+      const acc = accMap.get(poolId);
+      result.set(poolId, {
+        costBasisA: Math.max(0, acc?.costBasisA ?? 0).toString(),
+        costBasisB: Math.max(0, acc?.costBasisB ?? 0).toString(),
+      });
+    }
+
+    return result;
+  }
+
+  /**
+   * Re-verifies stored DEPOSIT/WITHDRAW history records against Horizon's realized
+   * reserve amounts so legacy records written with slippage bounds can be reconciled.
+   */
+  async reconcileEstimatedHistoryRecords(poolId?: string): Promise<{
+    checked: number;
+    updated: number;
+  }> {
+    const records = await this.historyRepository.find({
+      where: poolId
+        ? {
+            poolId,
+            type: In([TransactionType.DEPOSIT, TransactionType.WITHDRAW]),
+          }
+        : { type: In([TransactionType.DEPOSIT, TransactionType.WITHDRAW]) },
+    });
+
+    const byTxHash = new Map<string, TransactionHistory[]>();
+    for (const row of records) {
+      if (!row.tx || !row.poolId) continue;
+      const list = byTxHash.get(row.tx) ?? [];
+      list.push(row);
+      byTxHash.set(row.tx, list);
+    }
+
+    let checked = 0;
+    let updated = 0;
+
+    for (const [txHash, rows] of byTxHash.entries()) {
+      const ops = await this.horizonClient.fetchTransactionOperations(txHash);
+      if (!ops) continue;
+
+      for (const row of rows) {
+        checked++;
+        const matchingOp = ops.find((op) => String(op.id) === row.operationId);
+        if (!matchingOp || !row.poolId) continue;
+
+        const parsed = parseLiquidityPoolOperation(matchingOp, {
+          expectedPoolId: row.poolId,
+          expectedUserPublicKey: row.userPublicKey,
+          allowSwaps: false,
+        });
+        if (!parsed) continue;
+
+        if (
+          row.amountA !== parsed.amountA ||
+          row.amountB !== parsed.amountB ||
+          row.sharesAmount !== parsed.sharesAmount
+        ) {
+          row.amountA = parsed.amountA;
+          row.amountB = parsed.amountB;
+          row.sharesAmount = parsed.sharesAmount;
+          await this.historyRepository.save(row);
+          updated++;
+        }
+      }
+    }
+
+    return { checked, updated };
   }
 }

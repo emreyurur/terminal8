@@ -1,16 +1,29 @@
 import {
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Post,
   Param,
   NotFoundException,
   Query,
+  UseGuards,
 } from "@nestjs/common";
 
-import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from "@nestjs/swagger";
+import {
+  ApiBearerAuth,
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiQuery,
+} from "@nestjs/swagger";
+import { JwtAuthGuard } from "../../core/auth/auth.guard";
 import { ScoutService } from "./scout.service";
-import { PoolResponseDto } from "./dto/pool-response.dto";
-import { LiquidityPool } from "./entities/liquidity-pool.entity";
+import { ListPoolsQueryDto } from "./dto/list-pools-query.dto";
+import {
+  PaginatedPoolsResponseDto,
+  PoolResponseDto,
+} from "./dto/pool-response.dto";
 
 @ApiTags("pools")
 @Controller("api/v1/pools")
@@ -18,24 +31,20 @@ export class ScoutController {
   constructor(private readonly scoutService: ScoutService) {}
 
   @Get()
-  @ApiOperation({ summary: "Get all active liquidity pools with pagination" })
-  @ApiQuery({
-    name: "page",
-    required: false,
-    type: Number,
-    description: "Page number (default: 1)",
+  @ApiOperation({
+    summary:
+      "Get active liquidity pools with SQL filtering, sorting, and pagination",
   })
-  @ApiQuery({
-    name: "limit",
-    required: false,
-    type: Number,
-    description: "Items per page (default: 50)",
+  @ApiResponse({
+    status: 200,
+    description:
+      "Paginated list of pools across Classic, Aquarius, and Soroswap",
+    type: PaginatedPoolsResponseDto,
   })
-  @ApiResponse({ status: 200, description: "Paginated list of pools" })
-  async getPools(@Query("page") page?: string, @Query("limit") limit?: string) {
-    const pageNumber = page ? parseInt(page, 10) : 1;
-    const limitNumber = limit ? parseInt(limit, 10) : 50;
-    return this.scoutService.getPools(pageNumber, limitNumber);
+  async getPools(
+    @Query() query: ListPoolsQueryDto,
+  ): Promise<PaginatedPoolsResponseDto> {
+    return this.scoutService.getPools(query);
   }
 
   @Get("recommended/:pubkey")
@@ -72,6 +81,16 @@ export class ScoutController {
     );
   }
 
+  @Get("sources/status")
+  @ApiOperation({
+    summary:
+      "Get last sync status, timestamp, and error state for each pool source",
+  })
+  @ApiResponse({ status: 200, description: "Per-source sync status" })
+  async getSourceStatuses() {
+    return this.scoutService.getSourceStatuses();
+  }
+
   @Get(":id")
   @ApiOperation({ summary: "Get a specific pool by ID" })
   @ApiResponse({
@@ -80,12 +99,12 @@ export class ScoutController {
     type: PoolResponseDto,
   })
   @ApiResponse({ status: 404, description: "Pool not found" })
-  async getPool(@Param("id") id: string): Promise<LiquidityPool> {
+  async getPool(@Param("id") id: string): Promise<PoolResponseDto> {
     const pool = await this.scoutService.getPool(id);
     if (!pool) {
       throw new NotFoundException(`Pool ${id} not found`);
     }
-    return pool;
+    return this.scoutService.toPoolResponseDto(pool);
   }
 
   @Get(":id/dashboard")
@@ -103,11 +122,17 @@ export class ScoutController {
   }
 
   @Post("snapshot")
-  @ApiOperation({ summary: "Manually trigger a snapshot for all active pools" })
-  @ApiResponse({ status: 201, description: "Snapshot process started" })
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: "Queue a deduplicated snapshot job for all active pools",
+  })
+  @ApiResponse({
+    status: 202,
+    description: "Snapshot job queued or already running",
+  })
   async triggerSnapshot() {
-    // Süreç arka planda devam eder, kullanıcıya hemen cevap döner
-    this.scoutService.takeDailySnapshots().catch(() => {});
-    return { message: "Snapshot process started in background" };
+    return this.scoutService.enqueueDailySnapshot();
   }
 }

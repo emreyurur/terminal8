@@ -5,18 +5,31 @@ services:
     env_file: .env
     environment:
       DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-terminal8}
+      DB_PASSWORD: ${DB_PASSWORD:-supersecret}
+      DB_NAME: ${DB_NAME:-terminal8}
+      DB_SSL: ${DB_SSL:-false}
+      NETWORK_PASSPHRASE: ${NETWORK_PASSPHRASE:?NETWORK_PASSPHRASE must be explicitly set}
       REDIS_HOST: redis
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
 
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: terminal8
-      POSTGRES_USER: terminal8
+      POSTGRES_DB: ${DB_NAME:-terminal8}
+      POSTGRES_USER: ${DB_USER:-terminal8}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-supersecret}
     ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
     volumes: [pgdata:/var/lib/postgresql/data]
 
   redis:

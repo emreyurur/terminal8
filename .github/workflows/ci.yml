@@ -14,6 +14,28 @@ jobs:
   backend-checks:
     name: Backend (NestJS) Checks
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: terminal8
+          POSTGRES_PASSWORD: supersecret
+          POSTGRES_DB: terminal8_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_USER: terminal8
+      DB_PASSWORD: supersecret
+      DB_NAME: terminal8
+      TEST_DB_NAME: terminal8_test
+      NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -30,8 +52,14 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Test
-        run: npm run test --passWithNoTests
+      - name: Format Check
+        run: npm run format:check
+
+      - name: Unit Tests
+        run: npm test -- --runInBand --passWithNoTests
+
+      - name: E2E Migration Tests (PostgreSQL)
+        run: npm run test:e2e
 
       - name: Build
         run: npm run build

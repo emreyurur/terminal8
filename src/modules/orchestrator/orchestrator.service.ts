@@ -1,4 +1,9 @@
-import { Injectable, BadRequestException, Inject } from "@nestjs/common";
+import {
+  Injectable,
+  BadRequestException,
+  Inject,
+  NotImplementedException,
+} from "@nestjs/common";
 import { ConfigType } from "@nestjs/config";
 import { appConfig } from "../../config/app.config";
 import {
@@ -31,6 +36,11 @@ export class OrchestratorService {
     }
     if (!pool) {
       throw new BadRequestException("Pool not found");
+    }
+    if (pool.protocol && pool.protocol !== "classic") {
+      throw new NotImplementedException(
+        `Classic deposit/withdraw XDR builder does not support ${pool.protocol} pools.`,
+      );
     }
 
     // Risk Check

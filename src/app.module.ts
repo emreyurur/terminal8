@@ -12,6 +12,7 @@ import { HistoryModule } from "./modules/history/history.module";
 import { AnchorModule } from "./modules/anchor/anchor.module";
 import { AlertsModule } from "./modules/alerts/alerts.module";
 import { OracleModule } from "./modules/oracle/oracle.module";
+import { RiskProfileModule } from "./modules/risk-profile/risk-profile.module";
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { OracleModule } from "./modules/oracle/oracle.module";
     CoreModule,
     ScoutModule,
     RiskModule,
+    RiskProfileModule,
     OrchestratorModule,
     PortfolioModule,
     TestnetToolsModule,

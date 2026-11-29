@@ -19,7 +19,7 @@ import { ConfigModule, ConfigService } from "@nestjs/config";
             ? { rejectUnauthorized: false }
             : false,
         autoLoadEntities: true,
-        synchronize: true, // TODO: Üretimde false yapıp migration kullanılmalı
+        synchronize: false,
       }),
     }),
   ],

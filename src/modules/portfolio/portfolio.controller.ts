@@ -57,11 +57,23 @@ export class PortfolioController {
 
   @Post("sync")
   @ApiOperation({ summary: "Sync user position after successful transaction" })
+  @ApiResponse({ status: 201, description: "Position synced successfully" })
+  @ApiResponse({
+    status: 400,
+    description: "Transaction invalid, failed, or does not match pool/user",
+  })
+  @ApiResponse({
+    status: 503,
+    description: "Temporary Horizon error; safe to retry",
+  })
   async syncPosition(
     @CurrentUserPublicKey() publicKey: string,
     @Body() dto: SyncPositionDto,
   ) {
-    await this.portfolioService.syncPosition(publicKey, dto.poolId, dto.txHash);
-    return { success: true };
+    return this.portfolioService.syncPosition(
+      publicKey,
+      dto.poolId,
+      dto.txHash,
+    );
   }
 }

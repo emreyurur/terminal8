@@ -1,4 +1,9 @@
-import { BadRequestException, Inject, Injectable } from "@nestjs/common";
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  NotImplementedException,
+} from "@nestjs/common";
 import { ConfigType } from "@nestjs/config";
 import {
   Account,
@@ -78,6 +83,12 @@ export class SingleAssetDepositService {
     publicKey: string,
     dto: BuildSingleAssetDepositDto,
   ): Promise<SingleAssetDepositResult> {
+    if (!/^[0-9a-f]{64}$/i.test(dto.poolId)) {
+      throw new NotImplementedException(
+        "Single-asset deposit is only supported for Stellar Classic pools.",
+      );
+    }
+
     const slippageBps = dto.slippageBps || this.config.defaultSlippageBps;
     if (slippageBps > this.config.maxSlippageBps) {
       throw new BadRequestException(

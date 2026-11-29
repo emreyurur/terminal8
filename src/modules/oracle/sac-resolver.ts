@@ -22,8 +22,9 @@ export function toReflectorParam(
   sacAddress: string,
   assetCode: string,
   isMainnet: boolean,
+  forceStellarAddress = false,
 ): xdr.ScVal {
-  if (!isMainnet) {
+  if (!isMainnet && !forceStellarAddress) {
     const otherSym = xdr.ScVal.scvSymbol("Other");
     const assetName = xdr.ScVal.scvSymbol(assetCode);
     return xdr.ScVal.scvVec([otherSym, assetName]);

@@ -1,4 +1,13 @@
-import { Controller, Get, Param, Query, UseGuards } from "@nestjs/common";
+import {
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from "@nestjs/common";
 import {
   ApiTags,
   ApiOperation,
@@ -36,10 +45,17 @@ export class HistoryController {
     );
   }
 
-  @Get("sync-now")
+  @Post("sync-now")
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: "Queue a deduplicated background historical transaction sync",
+  })
+  @ApiResponse({
+    status: 202,
+    description: "Sync job queued or already running",
+  })
   async forceSync() {
-    await this.historyService.syncTransactions();
-    return { success: true, message: "Sync completed" };
+    return this.historyService.enqueueSyncTransactions();
   }
 
   @Get(":poolId")

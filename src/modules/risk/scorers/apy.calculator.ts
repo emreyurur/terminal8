@@ -1,31 +1,57 @@
 import { Injectable } from "@nestjs/common";
 
+export const MIN_APY_TVL_USD = 100;
+export const MAX_ANNUALIZED_APY = 10; // 1000% cap to prevent extreme ratio distortion
+
+export interface ApyCalculationResult {
+  readonly apy: number | null;
+  readonly apr: number | null;
+  readonly score: number;
+}
+
+/**
+ * Computes realized LP fee yield using a 24h observation window and daily compounding:
+ *   dailyYield = (volume24hUsd * feeRate) / tvlUsd
+ *   APR = dailyYield * 365
+ *   APY = (1 + dailyYield)^365 - 1
+ */
 @Injectable()
 export class ApyCalculator {
   calculate(
-    volume24hUsd: number,
-    tvlUsd: number,
-    feeBp: number = 30, // Default to 0.3% if not provided
-  ): { apy: number; score: number } {
-    if (tvlUsd <= 0) return { apy: 0, score: 0 };
+    volume24hUsd: number | null,
+    tvlUsd: number | null,
+    feeBp = 30,
+  ): ApyCalculationResult {
+    if (
+      volume24hUsd === null ||
+      tvlUsd === null ||
+      !Number.isFinite(volume24hUsd) ||
+      !Number.isFinite(tvlUsd) ||
+      volume24hUsd < 0 ||
+      tvlUsd < MIN_APY_TVL_USD
+    ) {
+      return { apy: null, apr: null, score: 0 };
+    }
 
-    const feeDecimal = feeBp / 10000;
+    if (volume24hUsd === 0) {
+      return { apy: 0, apr: 0, score: 0 };
+    }
+
+    const feeDecimal = feeBp / 10_000;
     const dailyFeeIncome = volume24hUsd * feeDecimal;
     const dailyYield = dailyFeeIncome / tvlUsd;
 
-    // (1 + dailyYield)^365 - 1
-    // Cap the APY to avoid PostgreSQL 'real' type out of range errors for tiny pools with high volume.
+    const apr = dailyYield * 365;
     let apy = Math.pow(1 + dailyYield, 365) - 1;
-    if (apy > 999999) {
-      apy = 999999;
+    if (!Number.isFinite(apy) || apy > MAX_ANNUALIZED_APY) {
+      apy = MAX_ANNUALIZED_APY;
     }
 
-    let score = 0;
+    let score = 25;
     if (apy >= 0.2) score = 100;
     else if (apy >= 0.1) score = 75;
     else if (apy >= 0.05) score = 50;
-    else score = 25;
 
-    return { apy, score };
+    return { apy, apr, score };
   }
 }
