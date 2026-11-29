@@ -1,3 +1,10 @@
+import {
+  Networks,
+  Operation,
+  Transaction,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk";
+import { XdrBuilderService } from "./services/xdr-builder.service";
 import { NotImplementedException } from "@nestjs/common";
 import { TransactionAction } from "./dto/transaction-request.dto";
 import { OrchestratorService } from "./orchestrator.service";
@@ -49,6 +56,9 @@ describe("Soroban Isolation from Classic Tx Builders (Fix #7)", () => {
         totalShares: "100",
       }),
     } as any;
+    scoutService.fetchClassicDepositReserves = jest
+      .fn()
+      .mockResolvedValue({ reserveA: "100", reserveB: "100" });
     const xdrBuilder = {
       buildDepositXdr: jest.fn().mockResolvedValue("AAAA_XDR"),
     } as any;
@@ -71,6 +81,56 @@ describe("Soroban Isolation from Classic Tx Builders (Fix #7)", () => {
 
     expect(res.xdr).toBe("AAAA_XDR");
     expect(xdrBuilder.buildDepositXdr).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds deposit XDR with the fresh A/B reserve ratio", async () => {
+    const poolId =
+      "4cd1f6defba237eecbc5fefe259f89ebc4b5edd49116beb5536c4034fc48d63f";
+    const publicKey =
+      "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7";
+    const scout = {
+      getPool: jest.fn().mockResolvedValue({
+        id: poolId,
+        protocol: "classic",
+        reserveA: "100",
+        reserveB: "100",
+      }),
+      fetchClassicDepositReserves: jest.fn().mockResolvedValue({
+        reserveA: "5900",
+        reserveB: "3771",
+      }),
+    } as any;
+    const testConfig = { ...config, networkPassphrase: Networks.TESTNET };
+    const builder = new XdrBuilderService(testConfig, {
+      fetchAccount: jest.fn().mockResolvedValue({
+        sequence: "1",
+        balances: [{ liquidity_pool_id: poolId }],
+      }),
+    } as any);
+    const orchestrator = new OrchestratorService(
+      testConfig,
+      scout,
+      {} as any,
+      builder,
+      {} as any,
+    );
+
+    const result = await orchestrator.buildTransaction(publicKey, {
+      poolId,
+      action: TransactionAction.DEPOSIT,
+      amountA: 59,
+      amountB: 37.71,
+    });
+    const tx = TransactionBuilder.fromXDR(
+      result.xdr,
+      Networks.TESTNET,
+    ) as Transaction;
+    const deposit = tx.operations[0] as Operation.LiquidityPoolDeposit;
+    const ratio = 59 / 37.71;
+    expect(scout.fetchClassicDepositReserves).toHaveBeenCalledWith(poolId);
+    expect(deposit.type).toBe("liquidityPoolDeposit");
+    expect(Number(deposit.minPrice)).toBeCloseTo(ratio * 0.99, 6);
+    expect(Number(deposit.maxPrice)).toBeCloseTo(ratio * 1.01, 6);
   });
 
   it("rejects Soroban contract poolId in SingleAssetDepositService.build before calling Horizon", async () => {

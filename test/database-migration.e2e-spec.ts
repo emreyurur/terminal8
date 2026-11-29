@@ -6,6 +6,7 @@ import { MakePoolIdentityAdditiveForRollout1700000000004 } from "../src/core/dat
 import { AddPoolCatalogAndMetricColumns1700000000005 } from "../src/core/database/migrations/1700000000005-AddPoolCatalogAndMetricColumns";
 import { WidenPoolReservePrecision1700000000006 } from "../src/core/database/migrations/1700000000006-WidenPoolReservePrecision";
 import { CreateUserRiskProfiles1700000000007 } from "../src/core/database/migrations/1700000000007-CreateUserRiskProfiles";
+import { AddVolatilityDataStatus1700000000008 } from "../src/core/database/migrations/1700000000008-AddVolatilityDataStatus";
 
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 const CLASSIC_POOL_ID =
@@ -65,6 +66,7 @@ function createTestDataSource(
       AddPoolCatalogAndMetricColumns1700000000005,
       WidenPoolReservePrecision1700000000006,
       CreateUserRiskProfiles1700000000007,
+      AddVolatilityDataStatus1700000000008,
     ],
     synchronize: false,
   });
@@ -108,7 +110,7 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
 
   it("installs all 9 entity tables on an empty PostgreSQL database and enforces uniqueness", async () => {
     const executed = await dataSource.runMigrations();
-    expect(executed).toHaveLength(7);
+    expect(executed).toHaveLength(8);
 
     const tables = (await dataSource.query(`
       SELECT tablename FROM pg_tables WHERE schemaname = 'public'
@@ -154,12 +156,9 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
   it("migrates populated DB, allows legacy Scout writes during rollout, preserves references, and supports rollback", async () => {
     // 1. Run InitialSchema only to simulate pre-migration database
     await dataSource.runMigrations();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
+    for (let i = 0; i < 7; i++) {
+      await dataSource.undoLastMigration();
+    }
 
     // 2. Seed representative Classic data
     await dataSource.query(
@@ -239,9 +238,10 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
       sourcePoolId: null,
     });
 
-    // 5. Verify rollback (down) of 004 and 003 preserves existing Classic rows
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
+    // Revert through migration 003.
+    for (let i = 0; i < 6; i++) {
+      await dataSource.undoLastMigration();
+    }
     const [poolAfterUndo] = await dataSource.query(
       `SELECT COUNT(*)::int AS count FROM "liquidity_pools" WHERE "id" = $1`,
       [CLASSIC_POOL_ID],
@@ -252,12 +252,9 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
   it("preserves pre-existing pool_indexer_state, position_snapshots, and alert_notifications on migration rollback", async () => {
     // 1. Simulate a populated DB that already had all 9 tables before migrations ran
     await dataSource.runMigrations();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
+    for (let i = 0; i < 7; i++) {
+      await dataSource.undoLastMigration();
+    }
 
     await dataSource.query(`
       CREATE TABLE "pool_indexer_state" (
@@ -312,9 +309,10 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
     // 2. Run forward migrations (002, 003, 004)
     await dataSource.runMigrations();
 
-    // 3. Revert 004 and 003 — pre-existing tables and rows MUST NOT be dropped
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
+    // Revert through migration 003.
+    for (let i = 0; i < 6; i++) {
+      await dataSource.undoLastMigration();
+    }
 
     const [indexerRow] = await dataSource.query(
       `SELECT "lastPagingToken", "isFullySynced" FROM "pool_indexer_state" WHERE "poolId" = $1`,
@@ -338,12 +336,9 @@ describe("PostgreSQL Schema Migrations (e2e)", () => {
 
   it("aborts backfill on a populated database when NETWORK_PASSPHRASE is ambiguous", async () => {
     await dataSource.runMigrations();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
+    for (let i = 0; i < 7; i++) {
+      await dataSource.undoLastMigration();
+    }
 
     await dataSource.query(
       `INSERT INTO "liquidity_pools" ("id", "feeBp", "type", "totalShares", "assetACode", "reserveA", "assetBCode", "reserveB", "totalTrustlines", "lastSyncedAt", "isActive")

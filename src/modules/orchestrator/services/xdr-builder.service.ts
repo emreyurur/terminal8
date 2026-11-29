@@ -51,9 +51,9 @@ export class XdrBuilderService {
       },
     );
 
-    // Check if user has trustline for this LP pool
+    const liquidityPoolId = pool.sourcePoolId ?? pool.id;
     const hasLpTrustline = accountRes.balances.some(
-      (b: any) => b.liquidity_pool_id === pool.id,
+      (balance) => balance.liquidity_pool_id === liquidityPoolId,
     );
 
     if (!hasLpTrustline) {
@@ -71,11 +71,11 @@ export class XdrBuilderService {
     const transaction = tx
       .addOperation(
         Operation.liquidityPoolDeposit({
-          liquidityPoolId: pool.id,
+          liquidityPoolId,
           maxAmountA: maxAmountA.toFixed(7),
           maxAmountB: maxAmountB.toFixed(7),
-          minPrice: minPrice.toFixed(7), // P = B/A
-          maxPrice: maxPrice.toFixed(7),
+          minPrice: minPrice.toPrecision(12),
+          maxPrice: maxPrice.toPrecision(12),
         }),
       )
       .setTimeout(300)

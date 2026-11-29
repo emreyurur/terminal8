@@ -374,6 +374,16 @@ export class ScoutService {
     return this.upsertNormalizedPool(record);
   }
 
+  async fetchClassicDepositReserves(poolId: string) {
+    const pool = await this.horizonClient.fetchPool(poolId);
+    if (!pool) return null;
+
+    return {
+      reserveA: pool.reserves[0].amount,
+      reserveB: pool.reserves[1].amount,
+    };
+  }
+
   async forceFetchPool(poolId: string): Promise<LiquidityPool | null> {
     const existing = await this.getPool(poolId);
     if (existing && existing.protocol !== POOL_PROTOCOLS.CLASSIC) {

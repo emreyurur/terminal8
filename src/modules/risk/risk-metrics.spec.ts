@@ -2,6 +2,7 @@ import { PoolMetricsService } from "../scout/metrics/pool-metrics.service";
 import { RiskService } from "./risk.service";
 import { ApyCalculator, MAX_ANNUALIZED_APY } from "./scorers/apy.calculator";
 import { TrustScorer } from "./scorers/trust.scorer";
+import { VolatilityScorer } from "./scorers/volatility.scorer";
 import { TvlScorer } from "./scorers/tvl.scorer";
 
 describe("Unified Pool Metrics, APY, and Health Score", () => {
@@ -72,6 +73,48 @@ describe("Unified Pool Metrics, APY, and Health Score", () => {
     expect(horizonClient.fetchAccount).not.toHaveBeenCalled();
   });
 
+  it("reports insufficient history for two dates even with repeated snapshots", async () => {
+    const day = new Date();
+    day.setUTCHours(0, 0, 0, 0);
+    const olderDay = new Date(day.getTime() - 86_400_000);
+    const snapshots = {
+      find: jest.fn().mockResolvedValue([
+        {
+          snapshotAt: new Date(day.getTime() + 1000),
+          priceAUsd: "1",
+          priceBUsd: "5",
+        },
+        { snapshotAt: day, priceAUsd: "1", priceBUsd: "4" },
+        { snapshotAt: olderDay, priceAUsd: "1", priceBUsd: "1" },
+      ]),
+    } as any;
+    const scorer = new VolatilityScorer(snapshots);
+    await expect(scorer.score("pool")).resolves.toEqual({
+      score: 50,
+      dataStatus: "insufficient_history",
+    });
+  });
+
+  it("measures volatility with three valid daily observations", async () => {
+    const dates = [0, 1, 2].map(
+      (days) => new Date(Date.now() - days * 86_400_000),
+    );
+    const snapshots = {
+      find: jest.fn().mockResolvedValue(
+        dates.map((snapshotAt, i) => ({
+          snapshotAt,
+          priceAUsd: "1",
+          priceBUsd: ["5", "1", "1"][i],
+        })),
+      ),
+    } as any;
+    const scorer = new VolatilityScorer(snapshots);
+    await expect(scorer.score("pool")).resolves.toEqual({
+      score: 15,
+      dataStatus: "measured",
+    });
+  });
+
   it("RiskService prevents high estimated APY from inflating health score when TVL is low or missing", async () => {
     const riskRepo = {
       findOne: jest.fn().mockResolvedValue(null),
@@ -104,7 +147,11 @@ describe("Unified Pool Metrics, APY, and Health Score", () => {
       scoutService,
       { score: jest.fn().mockResolvedValue(100) } as any,
       new TvlScorer(config),
-      { score: jest.fn().mockResolvedValue(95) } as any,
+      {
+        score: jest
+          .fn()
+          .mockResolvedValue({ score: 95, dataStatus: "measured" }),
+      } as any,
       new ApyCalculator(),
       { getUsdPrice: jest.fn().mockResolvedValue(null) } as any,
     );

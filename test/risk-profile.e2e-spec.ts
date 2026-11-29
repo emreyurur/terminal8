@@ -15,6 +15,7 @@ import { MakePoolIdentityAdditiveForRollout1700000000004 } from "../src/core/dat
 import { AddPoolCatalogAndMetricColumns1700000000005 } from "../src/core/database/migrations/1700000000005-AddPoolCatalogAndMetricColumns";
 import { WidenPoolReservePrecision1700000000006 } from "../src/core/database/migrations/1700000000006-WidenPoolReservePrecision";
 import { CreateUserRiskProfiles1700000000007 } from "../src/core/database/migrations/1700000000007-CreateUserRiskProfiles";
+import { AddVolatilityDataStatus1700000000008 } from "../src/core/database/migrations/1700000000008-AddVolatilityDataStatus";
 import { UserRiskProfile } from "../src/modules/risk-profile/entities/user-risk-profile.entity";
 import { RiskProfileController } from "../src/modules/risk-profile/risk-profile.controller";
 import { RiskProfileService } from "../src/modules/risk-profile/risk-profile.service";
@@ -78,6 +79,7 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
         AddPoolCatalogAndMetricColumns1700000000005,
         WidenPoolReservePrecision1700000000006,
         CreateUserRiskProfiles1700000000007,
+        AddVolatilityDataStatus1700000000008,
       ],
       synchronize: false,
     });
@@ -152,6 +154,7 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
         ('classic-stale-sync-1', 'testnet', 'classic', 'src-4b', 30, 'constant_product', 1000, 'XLM', NULL, 20000, 'OLDSYNC', $1, 20000, 50, 90000, 3.0, 91.0, true, $2),
         ('classic-empty-1', 'testnet', 'classic', 'src-5', 30, 'constant_product', 0, 'XLM', NULL, 0, 'EMPTY', $1, 0, 50, 90000, 3.0, 91.0, true, NOW()),
         ('soroban-aquarius-1', 'testnet', 'aquarius', 'src-6', 30, 'constant_product', 1000, 'XLM', NULL, 50000, 'USDC', NULL, 50000, 0, 500000, 8.0, 92.0, true, NOW()),
+        ('classic-unmeasured-1', 'testnet', 'classic', 'src-8', 30, 'constant_product', 1000, 'XLM', NULL, 10000, 'USDC', $1, 50000, 50, 90000, NULL, 99.0, true, NOW()),
         ('classic-notvl-1', 'testnet', 'classic', 'src-7', 30, 'constant_product', 1000, 'XLM', NULL, 10000, 'NOTVL', $1, 10000, 10, NULL, 2.0, 75.0, true, NOW())
       `,
       [WALLET_B, staleDate],
@@ -170,10 +173,16 @@ describe("Risk Profile & Recommendations (PostgreSQL e2e)", () => {
         ('classic-stale-sync-1', 90, 85, 90, 80, 91.0, 'LOW', 3.0, $1),
         ('classic-empty-1', 90, 85, 90, 80, 91.0, 'LOW', 3.0, $1),
         ('soroban-aquarius-1', 90, 90, 90, 85, 92.0, 'LOW', 8.0, $1),
+        ('classic-unmeasured-1', 100, 100, 50, 100, 99.0, 'LOW', NULL, $1),
         ('classic-notvl-1', 80, 0, 80, 70, 75.0, 'LOW', 2.0, $1)
       `,
       [now, staleDate],
     );
+
+    await dataSource.query(`
+      UPDATE risk_scores SET "volatilityDataStatus" = 'measured'
+      WHERE "poolId" <> 'classic-unmeasured-1'
+    `);
 
     const mediumRecs = await service.getRecommendations(WALLET_A, {
       page: 1,

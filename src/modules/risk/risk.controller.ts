@@ -41,6 +41,7 @@ export class RiskController {
       trustScore: risk.trustScore,
       tvlScore: risk.tvlScore,
       volatilityScore: risk.volatilityScore,
+      volatilityDataStatus: risk.volatilityDataStatus,
       apyScore: risk.apyScore,
       compositeScore: risk.compositeScore,
       riskLevel: risk.riskLevel,

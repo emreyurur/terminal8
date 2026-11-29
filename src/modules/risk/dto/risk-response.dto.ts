@@ -1,4 +1,5 @@
 import { ApiProperty } from "@nestjs/swagger";
+import type { VolatilityDataStatus } from "../scorers/volatility.scorer";
 
 export class RiskResponseDto {
   @ApiProperty({ description: "Horizon Pool ID" })
@@ -12,6 +13,12 @@ export class RiskResponseDto {
 
   @ApiProperty({ description: "Volatility score (0-100)" })
   volatilityScore: number;
+
+  @ApiProperty({
+    enum: ["measured", "insufficient_history"],
+    description: "Whether the volatility score has sufficient price history",
+  })
+  volatilityDataStatus: VolatilityDataStatus;
 
   @ApiProperty({ description: "Estimated APY score (0-100)" })
   apyScore: number;

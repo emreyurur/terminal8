@@ -30,10 +30,9 @@ export class OrchestratorService {
     publicKey: string,
     dto: BuildTransactionDto,
   ): Promise<BuiltTransactionDto> {
-    let pool = await this.scoutService.getPool(dto.poolId);
-    if (!pool) {
-      pool = await this.scoutService.forceFetchPool(dto.poolId);
-    }
+    const cachedPool = await this.scoutService.getPool(dto.poolId);
+    const pool =
+      cachedPool ?? (await this.scoutService.forceFetchPool(dto.poolId));
     if (!pool) {
       throw new BadRequestException("Pool not found");
     }
@@ -51,11 +50,26 @@ export class OrchestratorService {
 
     // Fiyatlama (Basit AMM kuralı üzerinden anlık fiyat tahmini)
     // Gerçekte bu, pool'un reserve'lerine bakarak hesaplanmalıdır.
-    const reserveA = parseFloat(pool.reserveA);
-    const reserveB = parseFloat(pool.reserveB);
+    const reserves =
+      cachedPool && dto.action === TransactionAction.DEPOSIT
+        ? await this.scoutService.fetchClassicDepositReserves(
+            pool.sourcePoolId ?? pool.id,
+          )
+        : pool;
+    if (!reserves) {
+      throw new BadRequestException("Pool reserves are unavailable");
+    }
+
+    const reserveA = Number(reserves.reserveA);
+    const reserveB = Number(reserves.reserveB);
     const totalShares = parseFloat(pool.totalShares);
 
-    if (reserveA === 0 || reserveB === 0) {
+    if (
+      !Number.isFinite(reserveA) ||
+      reserveA <= 0 ||
+      !Number.isFinite(reserveB) ||
+      reserveB <= 0
+    ) {
       throw new BadRequestException("Pool is empty");
     }
 
@@ -68,8 +82,8 @@ export class OrchestratorService {
         );
       }
 
-      // Fiyat sınırı (Stellar expects Price of A in terms of B, which is B/A)
-      const currentPrice = reserveB / reserveA;
+      // Stellar compares the deposited amount of asset A divided by asset B.
+      const currentPrice = reserveA / reserveB;
       const slippageBps =
         dto.slippageBps || this.config.defaultSlippageBps || 100;
       const slippageFactor = slippageBps / 10000;

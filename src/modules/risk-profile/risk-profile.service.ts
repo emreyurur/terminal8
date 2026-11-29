@@ -256,6 +256,7 @@ export class RiskProfileService {
           "riskLevel",
           "compositeScore",
           "tvlScore",
+          "volatilityDataStatus",
           "calculatedAt"
         FROM risk_scores
         ORDER BY "poolId", "calculatedAt" DESC
@@ -268,6 +269,7 @@ export class RiskProfileService {
         AND p."tvlUsd" IS NOT NULL
         AND p."lastSyncedAt" >= $2
         AND r."tvlScore" > 0
+        AND r."volatilityDataStatus" = 'measured'
         AND r."calculatedAt" >= $2
         AND r."riskLevel" = ANY($3)
     `;

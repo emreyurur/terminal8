@@ -8,6 +8,7 @@ import {
 } from "typeorm";
 import { LiquidityPool } from "../../scout/entities/liquidity-pool.entity";
 import { RISK_LEVELS } from "../../../shared/constants";
+import type { VolatilityDataStatus } from "../scorers/volatility.scorer";
 
 @Entity("risk_scores")
 @Index(["poolId", "calculatedAt"])
@@ -30,6 +31,9 @@ export class RiskScore {
 
   @Column("real")
   volatilityScore: number;
+
+  @Column("varchar", { length: 24, default: "insufficient_history" })
+  volatilityDataStatus: VolatilityDataStatus;
 
   @Column("real")
   apyScore: number;

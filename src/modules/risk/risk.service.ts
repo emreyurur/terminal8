@@ -87,7 +87,8 @@ export class RiskService {
 
     const trustScore = await this.trustScorer.score(pool);
     const tvlScore = tvlUsd !== null ? this.tvlScorer.score(tvlUsd) : 0;
-    const volatilityScore = await this.volatilityScorer.score(poolId);
+    const { score: volatilityScore, dataStatus: volatilityDataStatus } =
+      await this.volatilityScorer.score(poolId);
     const { apy, score: apyScore } = this.apyCalculator.calculate(
       volume24hUsd,
       tvlUsd,
@@ -102,10 +103,13 @@ export class RiskService {
       apyScore * weights.apy;
 
     // High estimated APY alone cannot raise health/composite score when TVL is missing or too low.
-    const compositeScore =
-      tvlUsd === null || tvlScore <= 10
-        ? Math.min(rawCompositeScore, 33)
-        : rawCompositeScore;
+    let compositeScore = rawCompositeScore;
+    if (tvlUsd === null || tvlScore <= 10) {
+      compositeScore = Math.min(compositeScore, 33);
+    }
+    if (volatilityDataStatus === "insufficient_history") {
+      compositeScore = Math.min(compositeScore, 66);
+    }
 
     let riskLevel = RISK_LEVELS.MEDIUM;
     if (compositeScore >= 67) riskLevel = RISK_LEVELS.LOW;
@@ -120,6 +124,7 @@ export class RiskService {
     riskRecord.trustScore = trustScore;
     riskRecord.tvlScore = tvlScore;
     riskRecord.volatilityScore = volatilityScore;
+    riskRecord.volatilityDataStatus = volatilityDataStatus;
     riskRecord.apyScore = apyScore;
     riskRecord.compositeScore = compositeScore;
     riskRecord.riskLevel = riskLevel;
