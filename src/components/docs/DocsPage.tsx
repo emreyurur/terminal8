@@ -157,7 +157,7 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
             enter Terminal8; signing stays in the wallet selected by the user.
           </p>
           <div className="mt-7 divide-y divide-white/[0.07] border-y border-white/[0.07]">
-            <Step number="01" title="Connect a wallet">Use Freighter, xBull, LOBSTR or Albedo through Stellar Wallets Kit.</Step>
+            <Step number="01" title="Connect a wallet">Use Varial (formerly Freighter), xBull, LOBSTR or Albedo through Stellar Wallets Kit.</Step>
             <Step number="02" title="Choose a pool">Review its assets, APY, liquidity, vault profile and trust score.</Step>
             <Step number="03" title="Review and sign">Terminal8 prepares the transaction. Your wallet displays and signs the XDR before submission.</Step>
             <Step number="04" title="Track and manage">The position is synchronized after confirmation and becomes available in My Positions.</Step>
@@ -254,7 +254,7 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
           </p>
           <div className="mt-7 overflow-hidden rounded-lg border border-white/[0.07]">
             <TechRow area="Application" detail="React 19.2, TypeScript 6, Vite 8 and Tailwind CSS 4" />
-            <TechRow area="Stellar" detail="Stellar SDK 15.1 and Stellar Wallets Kit 2.5 (Freighter, xBull, LOBSTR, Albedo)" />
+            <TechRow area="Stellar" detail="Stellar SDK 15.1 and Stellar Wallets Kit 2.5 (Varial, xBull, LOBSTR, Albedo)" />
             <TechRow area="Protocols" detail="Stellar Classic AMM, Aquarius AMM, and Soroswap AMM live discovery" />
             <TechRow area="Interface" detail="Lucide React icons and responsive React components" />
             <TechRow area="Quality" detail="Vitest 4, Testing Library, jsdom and ESLint 10" />

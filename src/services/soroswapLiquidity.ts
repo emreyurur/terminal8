@@ -61,7 +61,7 @@ export async function executeSoroswapAddLiquidity({
   }
 
   if (!networkPassphrase.toLowerCase().includes('test')) {
-    throw new Error('Soroswap liquidity transactions run on Testnet only. Switch Freighter to Testnet.')
+    throw new Error('Soroswap liquidity transactions run on Testnet only. Switch your wallet to Testnet.')
   }
 
   const tokenAKey = tokenA === 'EURC' ? 'USDC' : tokenA

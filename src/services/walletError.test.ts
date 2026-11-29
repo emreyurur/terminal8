@@ -5,7 +5,7 @@ describe('classifyWalletError', () => {
   it('classifies wallet-not-found errors', () => {
     const result = classifyWalletError(new Error('Wallet not installed'))
     expect(result.type).toBe('wallet_not_found')
-    expect(result.message).toContain('Install Freighter')
+    expect(result.message).toContain('Install Varial')
   })
 
   it('classifies user-rejected errors', () => {

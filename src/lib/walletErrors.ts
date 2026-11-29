@@ -45,7 +45,7 @@ export function classifyWalletError(error: unknown): { type: WalletErrorType; me
   ) {
     return {
       type: 'wallet_not_found',
-      message: 'Wallet not found. Install Freighter, xBull, or LOBSTR to continue.',
+      message: 'Wallet not found. Install Varial, xBull, or LOBSTR to continue.',
     }
   }
 

@@ -13,9 +13,13 @@ export type { WalletErrorType } from '../lib/walletErrors'
 
 // ─── Kit initialisation (once per page load) ──────────────────────────────────
 
+const varialModule = new FreighterModule()
+varialModule.productName = 'Varial'
+varialModule.productUrl = 'https://varialwallet.com'
+
 StellarWalletsKit.init({
   modules: [
-    new FreighterModule(),
+    varialModule,
     new xBullModule(),
     new LobstrModule(),
     new AlbedoModule(),
