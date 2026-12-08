@@ -2,7 +2,8 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { AlertTriangle, LockKeyhole, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react'
 import xlmLogo from '../../assets/xlm.svg'
 import usdcLogo from '../../assets/usdc.svg'
-import aquaLogo from '../../assets/aquaris.svg'
+import eurcLogo from '../../assets/eurc.svg'
+import aquaLogo from '../../assets/aquarius.png'
 import { useWallet } from '../../context/useWallet'
 import { usePoolRisk } from '../../hooks/usePoolRisk'
 import { usePoolDashboard } from '../../hooks/usePoolDashboard'
@@ -11,6 +12,7 @@ import {
   fetchTransactionHistory,
   getOnChainLpShares,
   type ApiHistoryItem,
+  type TransactionExecutionStage,
 } from '../../services/terminal8Api'
 import { computeWithdrawShares } from '../../lib/lpShares'
 import { formatSignedCurrency } from '../../lib/format'
@@ -21,7 +23,7 @@ import { SingleAssetDepositPanel } from './SingleAssetDepositPanel'
 import { TransactionReceipt } from './TransactionReceipt'
 import { executeOnChainTrustVote, fetchOnChainPoolScore } from '../../services/poolVotingContract'
 import { estimateSecondaryAmount } from '../../services/soroswapLiquidity'
-import { formatUsdCompact, toBackendDepositAmounts } from '../../hooks/usePools'
+import { formatUsdCompact, toBackendDepositAmounts, toBackendDepositDecimalAmounts } from '../../hooks/usePools'
 import { signWithConnectedWallet } from '../../services/walletSigner'
 import type { DeFiPool, LocalPosition } from '../../types/stellar'
 
@@ -79,6 +81,15 @@ function TokenAvatar({ code = 'XLM', size = 'md' }: { code?: string; size?: 'sm'
         alt={code}
         className={`shrink-0 rounded-full bg-[#12121A] p-0.5 ring-[#0D0D12] ${dims}`}
         src={usdcLogo}
+      />
+    )
+  }
+  if (upper === 'EURC') {
+    return (
+      <img
+        alt={code}
+        className={`shrink-0 rounded-full bg-[#12121A] p-0.5 ring-[#0D0D12] ${dims}`}
+        src={eurcLogo}
       />
     )
   }
@@ -428,8 +439,11 @@ export function PoolDetailsView({
   const [amount, setAmount] = useState<number>(0)
   const [depositMode, setDepositMode] = useState<'both' | 'single'>('both')
   const [txState, setTxState] = useState<'idle' | 'signing' | 'submitted' | 'error'>('idle')
+  const [txStage, setTxStage] = useState<TransactionExecutionStage | null>(null)
   const [txMessage, setTxMessage] = useState<string | null>(null)
   const [txHash, setTxHash] = useState<string | null>(null)
+  const [txReceiptStatus, setTxReceiptStatus] = useState<'confirmed' | 'pending'>('confirmed')
+  const [txReceiptDetails, setTxReceiptDetails] = useState<Array<{ label: string; value: string }>>([])
   const [optimisticPosition, setOptimisticPosition] = useState<LocalPosition | null>(null)
 
   // Withdraw State (for My Position tab)
@@ -479,6 +493,134 @@ export function PoolDetailsView({
 
   const [historyItems, setHistoryItems] = useState<ApiHistoryItem[]>([])
   const [historyLoading, setHistoryLoading] = useState<boolean>(false)
+  const [historySortBy, setHistorySortBy] = useState<'date' | 'type' | 'tokens' | 'shares'>('date')
+  const [historySortDir, setHistorySortDir] = useState<'asc' | 'desc'>('desc')
+
+  const toggleHistorySort = (field: 'date' | 'type' | 'tokens' | 'shares') => {
+    if (historySortBy === field) {
+      setHistorySortDir((current) => (current === 'desc' ? 'asc' : 'desc'))
+    } else {
+      setHistorySortBy(field)
+      setHistorySortDir('desc')
+    }
+  }
+
+  const sortedHistoryRows = useMemo(() => {
+    const normalizeHistoryAsset = (raw: unknown, fallback: string) => {
+      const cleaned = String(raw ?? '').trim()
+      if (!cleaned || cleaned.toUpperCase() === 'UNDEFINED' || cleaned.toUpperCase() === 'NULL') {
+        return fallback.toUpperCase()
+      }
+      const code = cleaned.split(':')[0].trim()
+      if (code.toLowerCase() === 'native') return 'XLM'
+      return code.toUpperCase()
+    }
+
+    const parsePositiveHistoryNum = (val: unknown): number | null => {
+      if (val === undefined || val === null || val === '') return null
+      const num = typeof val === 'number' ? val : parseFloat(String(val).replace(/[^0-9.-]+/g, ''))
+      return Number.isFinite(num) && Math.abs(num) > 0 ? Math.abs(num) : null
+    }
+
+    const formatHistNum = (n: number) => (n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2))
+
+    const rows = historyItems.map((item, idx) => {
+      const rawTypeStr = String(item.type || item.action || 'deposit').toUpperCase()
+      const isWithdrawTx =
+        rawTypeStr.includes('WITHDRAW') ||
+        rawTypeStr.includes('BURN') ||
+        rawTypeStr.includes('REMOVE') ||
+        rawTypeStr.includes('REDEEM') ||
+        rawTypeStr.includes('UNSTAKE') ||
+        rawTypeStr === 'OUT' ||
+        (typeof item.amount === 'number' && item.amount < 0)
+
+      const labelType = isWithdrawTx ? 'Withdraw' : 'Deposit'
+
+      let dateStr = 'Unknown'
+      let timestampMs = 0
+      const rawDateVal = item.occurredAt || item.timestamp || item.createdAt || item.date || item.updatedAt || item.time
+      if (rawDateVal) {
+        const d = new Date(rawDateVal as string | number | Date)
+        if (!isNaN(d.getTime())) {
+          timestampMs = d.getTime()
+          dateStr = d.toLocaleString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          })
+        } else {
+          dateStr = String(rawDateVal)
+        }
+      }
+
+      const assetCode = normalizeHistoryAsset(
+        item.assetA ?? item.asset ?? item.tokenCode ?? item.assetCode ?? item.assetACode ?? item.currency,
+        pool.asset,
+      )
+      const secondaryCode = item.assetB ? normalizeHistoryAsset(item.assetB, pool.secondaryAsset ?? '') : ''
+
+      const parsedAmountA =
+        parsePositiveHistoryNum(item.amountA) ??
+        parsePositiveHistoryNum(item.amount) ??
+        parsePositiveHistoryNum(item.tokens) ??
+        parsePositiveHistoryNum(item.tokenAmount) ??
+        parsePositiveHistoryNum(item.amount_a) ??
+        0
+      const parsedAmountB = parsePositiveHistoryNum(item.amountB) ?? parsePositiveHistoryNum(item.amount_b)
+      const amountDisplay = formatHistNum(parsedAmountA)
+      const amountBDisplay = parsedAmountB !== null ? formatHistNum(parsedAmountB) : null
+
+      const parsedShares =
+        parsePositiveHistoryNum(item.sharesAmount) ??
+        parsePositiveHistoryNum(item.shareAmount) ??
+        parsePositiveHistoryNum(item.shares)
+      const sharesDisplay =
+        parsedShares !== null ? `${parsedShares < 1 ? parsedShares.toFixed(4) : parsedShares.toFixed(2)} LP` : '--'
+
+      const rawTxHash = String(
+        item.tx || item.hash || item.txHash || item.transactionHash || item.transaction_hash || item.tx_hash || item.txId || item.tx_id || item.xdrHash || item.signature || '',
+      ).trim()
+      const txHash = rawTxHash || (typeof item.id === 'string' && /^[a-f0-9]{64}$/i.test(item.id) ? item.id : '')
+      const explorerUrl = txHash ? `https://stellar.expert/explorer/testnet/tx/${txHash}` : null
+
+      return {
+        key: item.id || `hist_${idx}`,
+        dateStr,
+        timestampMs,
+        labelType,
+        assetCode,
+        secondaryCode,
+        parsedAmountA,
+        amountDisplay,
+        amountBDisplay,
+        parsedShares,
+        sharesDisplay,
+        explorerUrl,
+      }
+    })
+
+    const direction = historySortDir === 'asc' ? 1 : -1
+    return rows.sort((a, b) => {
+      if (historySortBy === 'date') {
+        return (a.timestampMs - b.timestampMs) * direction
+      }
+      if (historySortBy === 'type') {
+        return a.labelType.localeCompare(b.labelType) * direction
+      }
+      if (historySortBy === 'tokens') {
+        return (a.parsedAmountA - b.parsedAmountA) * direction
+      }
+      // Shares: missing values always sort last regardless of direction
+      if (a.parsedShares === null && b.parsedShares === null) return 0
+      if (a.parsedShares === null) return 1
+      if (b.parsedShares === null) return -1
+      return (a.parsedShares - b.parsedShares) * direction
+    })
+  }, [historyItems, historySortBy, historySortDir, pool.asset, pool.secondaryAsset])
 
   useEffect(() => {
     if (!publicKey) {
@@ -508,7 +650,13 @@ export function PoolDetailsView({
 
   const isLP = pool.category === 'AMM LP' || pool.category === 'AMM Rewards'
   const pairLabel = pool.secondaryAsset ? `${pool.asset} / ${pool.secondaryAsset}` : pool.asset
-  const depositSupported = pool.depositSupported !== false && pool.protocolKey !== 'aquarius' && pool.protocolKey !== 'soroswap'
+  const isSorobanPool = pool.protocolKey === 'aquarius' || pool.protocolKey === 'soroswap'
+  const depositSupported = pool.depositSupported !== false
+  const singleAssetDepositSupported =
+    pool.singleAssetDepositSupported ?? (pool.protocolKey ? pool.protocolKey === 'classic' : true)
+  const withdrawSupported =
+    pool.withdrawSupported ?? (pool.protocolKey ? pool.protocolKey === 'classic' : true)
+  const effectiveDepositMode: 'both' | 'single' = singleAssetDepositSupported ? depositMode : 'both'
   const feeDisplay = pool.feeBp != null ? `${(pool.feeBp / 100).toFixed(2)}%` : '--'
   const volume24hDisplay = pool.volume24h && pool.volume24h !== '-' ? pool.volume24h : '--'
   const secondaryAsset = pool.secondaryAsset
@@ -653,6 +801,9 @@ export function PoolDetailsView({
   const handleDeposit = async () => {
     setTxMessage(null)
     setTxHash(null)
+    setTxStage(null)
+    setTxReceiptDetails([])
+    setTxReceiptStatus('confirmed')
 
     if (!isConnected || !publicKey || !networkUrl || !networkPassphrase) {
       setTxState('error')
@@ -668,25 +819,64 @@ export function PoolDetailsView({
 
     try {
       setTxState('signing')
-      const backendAmounts = toBackendDepositAmounts(pool, amount, secondaryAmount || 0)
+      const backendAmounts = isSorobanPool
+        ? toBackendDepositDecimalAmounts(pool, amount, secondaryAmount || 0)
+        : toBackendDepositAmounts(pool, amount, secondaryAmount || 0)
       const result = await executeApiPoolTransaction({
         publicKey,
         signTransactionFn: signWithConnectedWallet,
+        onStageChange: setTxStage,
         params: {
           poolId: pool.id,
           action: 'DEPOSIT',
           amountA: backendAmounts.amountA,
           amountB: backendAmounts.amountB,
-          shareAmount: 0,
-          slippageBps: 50,
+          slippageBps: isSorobanPool ? 100 : 50,
           userAddress: publicKey,
         },
       })
 
+      const isPending = result.status === 'PENDING'
       setTxState('submitted')
+      setTxStage(null)
       setTxHash(result.hash)
+      setTxReceiptStatus(isPending ? 'pending' : 'confirmed')
+
+      const details: Array<{ label: string; value: string }> = []
+      const depositAVal = result.actualDepositA ?? (isPending ? result.estimatedDepositA : undefined)
+      const depositBVal = result.actualDepositB ?? (isPending ? result.estimatedDepositB : undefined)
+      const sharesVal = result.actualShares ?? (isPending ? result.estimatedShares : undefined)
+      const primaryDepositVal = pool.assetsSwapped ? depositBVal : depositAVal
+      const secondaryDepositVal = pool.assetsSwapped ? depositAVal : depositBVal
+      if (primaryDepositVal) {
+        details.push({
+          label: isPending ? `Est. ${pool.asset}` : `Deposited ${pool.asset}`,
+          value: `${primaryDepositVal} ${pool.asset}`,
+        })
+      }
+      if (secondaryDepositVal && secondaryAsset) {
+        details.push({
+          label: isPending ? `Est. ${secondaryAsset}` : `Deposited ${secondaryAsset}`,
+          value: `${secondaryDepositVal} ${secondaryAsset}`,
+        })
+      }
+      if (sharesVal) {
+        details.push({
+          label: isPending ? 'Est. LP shares' : 'LP shares minted',
+          value: sharesVal,
+        })
+      }
+      setTxReceiptDetails(details)
+
+      const realizedPrimaryAmount = Number(primaryDepositVal)
+      const realizedShares = Number(result.actualShares)
       recordPosition({
-        amount: Number.isFinite(Number(amount)) ? Number(amount) : 0,
+        amount:
+          Number.isFinite(realizedPrimaryAmount) && realizedPrimaryAmount > 0
+            ? realizedPrimaryAmount
+            : Number.isFinite(Number(amount))
+              ? Number(amount)
+              : 0,
         asset: pool.asset || 'XLM',
         hash: result.hash,
         protocol: pool.protocol || 'Soroswap AMM',
@@ -696,11 +886,15 @@ export function PoolDetailsView({
         apy: safeApy,
         category: pool.category || 'AMM LP',
         poolId: pool.id,
+        ...(Number.isFinite(realizedShares) && realizedShares > 0 ? { sharesOwned: realizedShares } : {}),
       })
-      selectPageTab('position')
+      if (!isPending) {
+        selectPageTab('position')
+      }
       refreshMetricsAfterTransaction()
     } catch (error) {
       setTxState('error')
+      setTxStage(null)
       setTxMessage(error instanceof Error ? error.message : 'Transaction failed.')
     }
   }
@@ -723,8 +917,6 @@ export function PoolDetailsView({
         params: {
           poolId: pool.id,
           action: 'WITHDRAW',
-          amountA: amountToWithdraw,
-          amountB: 0,
           shareAmount,
           slippageBps: 50,
           userAddress: publicKey,
@@ -1093,12 +1285,26 @@ export function PoolDetailsView({
                       {[
                         { label: 'Audit Security', score: riskState.data.trustScore },
                         { label: 'Liquidity Depth', score: riskState.data.tvlScore },
-                        { label: 'Vol Stability', score: riskState.data.volatilityScore },
+                        {
+                          label: 'Vol Stability',
+                          score: riskState.data.volatilityScore,
+                          note:
+                            riskState.data.volatilityDataStatus === 'insufficient_history'
+                              ? 'Limited history'
+                              : undefined,
+                        },
                         { label: 'APY Health', score: riskState.data.apyScore },
                       ].map((metric) => (
                         <div key={metric.label}>
-                          <div className="mb-2 flex items-center justify-between text-xs">
-                            <span className="text-[#9CA3AF]">{metric.label}</span>
+                          <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                            <span className="text-[#9CA3AF]">
+                              {metric.label}
+                              {metric.note && (
+                                <span className="ml-1.5 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#F2C12E]">
+                                  {metric.note}
+                                </span>
+                              )}
+                            </span>
                             <span className="font-semibold text-white">{metric.score}</span>
                           </div>
                           <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.08]">
@@ -1195,146 +1401,93 @@ export function PoolDetailsView({
 
                     <div className="overflow-x-auto">
                       <div className="min-w-[600px]">
-                        <div className="grid grid-cols-[minmax(160px,1.5fr)_120px_minmax(140px,1.2fr)_120px_50px] items-center gap-4 border-b border-white/[0.08] pb-3 px-3 text-xs font-semibold text-[#9CA3AF]">
-                          <span className="inline-flex items-center gap-1 cursor-pointer hover:text-white select-none">
-                            Date
-                            <svg className="size-3.5 stroke-current stroke-2 shrink-0" viewBox="0 0 24 24" fill="none"><path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                          </span>
-                          <span className="inline-flex items-center gap-1 cursor-pointer hover:text-white select-none">
-                            Type
-                            <svg className="size-3.5 stroke-current stroke-2 shrink-0" viewBox="0 0 24 24" fill="none"><path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                          </span>
-                          <span className="inline-flex items-center gap-1 cursor-pointer hover:text-white select-none">
-                            Tokens
-                            <svg className="size-3.5 stroke-current stroke-2 shrink-0" viewBox="0 0 24 24" fill="none"><path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                          </span>
-                          <span className="inline-flex items-center gap-1 cursor-pointer hover:text-white select-none">
-                            Value
-                            <svg className="size-3.5 stroke-current stroke-2 shrink-0" viewBox="0 0 24 24" fill="none"><path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                          </span>
-                          <span />
+                        <div className="grid grid-cols-[minmax(160px,1.5fr)_120px_minmax(140px,1.2fr)_120px_72px] items-center gap-4 border-b border-white/[0.08] pb-3 px-3 text-xs font-semibold text-[#9CA3AF]">
+                          {(
+                            [
+                              { key: 'date', label: 'Date' },
+                              { key: 'type', label: 'Type' },
+                              { key: 'tokens', label: 'Tokens' },
+                              { key: 'shares', label: 'Shares' },
+                            ] as const
+                          ).map((col) => {
+                            const active = historySortBy === col.key
+                            return (
+                              <button
+                                key={col.key}
+                                className={`inline-flex items-center gap-1 text-left transition select-none ${
+                                  active ? 'text-[#F2C12E]' : 'text-[#9CA3AF] hover:text-white'
+                                }`}
+                                onClick={() => toggleHistorySort(col.key)}
+                                type="button"
+                              >
+                                <span>{col.label}</span>
+                                <span className="text-[10px] leading-none" aria-hidden="true">
+                                  {active ? (historySortDir === 'desc' ? '↓' : '↑') : '↕'}
+                                </span>
+                              </button>
+                            )
+                          })}
+                          <span className="text-right select-none">Tx ID</span>
                         </div>
 
                         <div className="space-y-3 pt-3">
-                          {!historyLoading && historyItems.length === 0 && (
+                          {!historyLoading && sortedHistoryRows.length === 0 && (
                             <div className="py-8 text-center text-sm text-[#7D899A]">No transactions were returned for this pool.</div>
                           )}
-                          {historyItems.map((item, idx) => {
-                            const rawTypeStr = String(item.type || item.action || 'deposit').toUpperCase()
-                            const isWithdrawTx =
-                              rawTypeStr.includes('WITHDRAW') ||
-                              rawTypeStr.includes('BURN') ||
-                              rawTypeStr.includes('REMOVE') ||
-                              rawTypeStr.includes('REDEEM') ||
-                              rawTypeStr.includes('UNSTAKE') ||
-                              rawTypeStr === 'OUT' ||
-                              (typeof item.amount === 'number' && item.amount < 0)
+                          {sortedHistoryRows.map((row) => (
+                            <div
+                              key={row.key}
+                              className="grid grid-cols-[minmax(160px,1.5fr)_120px_minmax(140px,1.2fr)_120px_72px] items-center gap-4 rounded-xl bg-[#141B2E]/60 border border-white/[0.06] px-4 py-3.5 transition hover:bg-[#182138]/80"
+                            >
+                              <span className="text-sm font-bold text-white whitespace-nowrap">{row.dateStr}</span>
 
-                            const labelType = isWithdrawTx ? 'Withdraw' : 'Deposit'
-
-                            let dateStr = 'Unknown'
-                            const rawDateVal = item.timestamp || item.createdAt || item.date || item.updatedAt || item.time
-                            if (rawDateVal) {
-                              const d = new Date(rawDateVal as string | number | Date)
-                              if (!isNaN(d.getTime())) {
-                                dateStr = d.toLocaleString('en-US', {
-                                  month: 'short',
-                                  day: 'numeric',
-                                  year: 'numeric',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                  hour12: false,
-                                })
-                              } else {
-                                dateStr = String(rawDateVal)
-                              }
-                            }
-
-                            let assetCode = String(item.asset || item.tokenCode || item.assetCode || item.assetACode || item.currency || pool.asset).toUpperCase()
-                            if (!assetCode || assetCode === 'UNDEFINED' || assetCode === 'NULL') {
-                              assetCode = String(pool.asset).toUpperCase()
-                            }
-
-                            let rawAmount = 0
-                            const amountKeys = ['amount', 'tokens', 'shareAmount', 'tokenAmount', 'amountA', 'amountB', 'quantity', 'shares', 'reserveA', 'reserveB', 'amount_a', 'amount_b', 'size', 'liquidity', 'volume']
-                            for (const key of amountKeys) {
-                              const val = item[key]
-                              if (val !== undefined && val !== null && val !== '' && val !== 0 && val !== '0') {
-                                const num = typeof val === 'number' ? val : parseFloat(String(val).replace(/[^0-9.-]+/g, ''))
-                                if (Number.isFinite(num) && num !== 0) {
-                                  rawAmount = Math.abs(num)
-                                  break
-                                }
-                              }
-                            }
-                            if (rawAmount === 0) {
-                              const valNum = Number(item.value || item.usdValue || 0)
-                              if (Number.isFinite(valNum) && valNum !== 0) rawAmount = Math.abs(valNum)
-                            }
-                            const amountDisplay = Number.isFinite(rawAmount) ? rawAmount.toFixed(2) : '0.00'
-
-                            let valUsd = '--'
-                            const rawUsd = item.usdValue ?? item.valueUsd ?? item.value ?? item.usd_value
-                            if (rawUsd !== undefined && rawUsd !== null && rawUsd !== '' && rawUsd !== 0 && rawUsd !== '0' && rawUsd !== '$0.00' && rawUsd !== amountDisplay && Number(rawUsd) !== rawAmount) {
-                              const parsedUsd = typeof rawUsd === 'number' ? rawUsd : parseFloat(String(rawUsd).replace(/[^0-9.-]+/g, ''))
-                              if (Number.isFinite(parsedUsd) && parsedUsd > 0) {
-                                valUsd = `$${parsedUsd.toFixed(2)}`
-                              }
-                            }
-
-                            let txHash = String(item.hash || item.txHash || item.transactionHash || item.transaction_hash || item.tx_hash || item.txId || item.tx_id || item.xdrHash || item.signature || '')
-                            if (!txHash && typeof item.id === 'string' && item.id.length >= 24 && !item.id.startsWith('demo-')) {
-                              txHash = item.id
-                            }
-
-                            const explorerUrl = txHash ? `https://stellar.expert/explorer/testnet/tx/${txHash}` : null
-
-                            return (
-                              <div
-                                key={item.id || `hist_${idx}`}
-                                className="grid grid-cols-[minmax(160px,1.5fr)_120px_minmax(140px,1.2fr)_120px_50px] items-center gap-4 rounded-xl bg-[#141B2E]/60 border border-white/[0.06] px-4 py-3.5 transition hover:bg-[#182138]/80"
-                              >
-                                <span className="text-sm font-bold text-white whitespace-nowrap">{dateStr}</span>
-
-                                <div>
-                                  {labelType === 'Deposit' ? (
-                                    <span className="inline-flex items-center justify-center rounded-lg bg-[#10B981]/15 px-3 py-1 text-xs font-semibold text-[#10B981]">
-                                      Deposit
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center justify-center rounded-lg bg-[#EF4444]/15 px-3 py-1 text-xs font-semibold text-[#EF4444]">
-                                      Withdraw
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <TokenAvatar code={assetCode} size="sm" />
-                                  <span className="text-sm font-bold text-white truncate">
-                                    {amountDisplay} {assetCode}
+                              <div>
+                                {row.labelType === 'Deposit' ? (
+                                  <span className="inline-flex items-center justify-center rounded-lg bg-[#10B981]/15 px-3 py-1 text-xs font-semibold text-[#10B981]">
+                                    Deposit
                                   </span>
-                                </div>
+                                ) : (
+                                  <span className="inline-flex items-center justify-center rounded-lg bg-[#EF4444]/15 px-3 py-1 text-xs font-semibold text-[#EF4444]">
+                                    Withdraw
+                                  </span>
+                                )}
+                              </div>
 
-                                <span className="text-sm font-bold text-white whitespace-nowrap">{valUsd}</span>
-
-                                <div className="flex justify-end">
-                                  {explorerUrl ? (
-                                    <a
-                                      href={explorerUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-lg font-bold text-[#60A5FA] hover:text-white transition transform hover:scale-110 flex items-center justify-center size-8 rounded-lg hover:bg-white/[0.08]"
-                                      title="View transaction on Stellar Explorer"
-                                    >
-                                      ↗
-                                    </a>
-                                  ) : (
-                                    <span className="text-[#657284]">--</span>
+                              <div className="flex items-center gap-2 min-w-0">
+                                <TokenAvatar code={row.assetCode} size="sm" />
+                                <div className="min-w-0">
+                                  <span className="block text-sm font-bold text-white truncate">
+                                    {row.amountDisplay} {row.assetCode}
+                                  </span>
+                                  {row.amountBDisplay && row.secondaryCode && (
+                                    <span className="block text-[11px] font-medium text-[#98A6B7] truncate">
+                                      + {row.amountBDisplay} {row.secondaryCode}
+                                    </span>
                                   )}
                                 </div>
                               </div>
-                            )
-                          })}
+
+                              <span className="font-mono text-sm font-semibold tabular-nums text-[#D7DEE8] whitespace-nowrap">
+                                {row.sharesDisplay}
+                              </span>
+
+                              <div className="flex justify-end">
+                                {row.explorerUrl ? (
+                                  <a
+                                    href={row.explorerUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-lg font-bold text-[#60A5FA] hover:text-white transition transform hover:scale-110 flex items-center justify-center size-8 rounded-lg hover:bg-white/[0.08]"
+                                    title="View transaction on Stellar Explorer"
+                                  >
+                                    ↗
+                                  </a>
+                                ) : (
+                                  <span className="text-[#657284]">--</span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     </div>
@@ -1352,15 +1505,21 @@ export function PoolDetailsView({
               <div className="inline-flex items-center gap-2 rounded-lg border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-3 py-1 text-xs font-semibold text-[#93C5FD]">
                 {pool.protocol} · Analytics Live
               </div>
-              <h3 className="text-base font-bold text-white">Direct deposit coming for {pool.protocol}</h3>
+              <h3 className="text-base font-bold text-white">Deposit unavailable for this pool</h3>
               <p className="text-xs leading-relaxed text-[#9CA3AF]">
-                Terminal8 indexes live reserves, TVL, APY, and health indicators for {pool.protocol} pools on Stellar Testnet. Direct on-chain deposit and withdrawal XDR building is currently enabled for <strong className="text-white">Stellar Classic</strong> pools.
+                Terminal8 indexes live reserves, TVL, APY, and health indicators for {pool.protocol} pools. Direct deposits on Stellar Testnet require an active pool with positive reserves and a supported pool type (Classic constant-product, Aquarius 2-asset constant-product/stable, or Soroswap constant-product).
               </p>
               <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#101722] p-3.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#9CA3AF]">Protocol</span>
                   <span className="font-medium text-white">{pool.protocol}</span>
                 </div>
+                {pool.poolType && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#9CA3AF]">Pool Type</span>
+                    <span className="font-mono text-white">{pool.poolType}</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#9CA3AF]">Swap Fee</span>
                   <span className="font-mono text-white">{feeDisplay}</span>
@@ -1386,7 +1545,7 @@ export function PoolDetailsView({
                   onClick={onBack}
                   type="button"
                 >
-                  Browse Classic Deposit Pools
+                  Browse Deposit-Ready Pools
                 </button>
               </div>
             </div>
@@ -1416,9 +1575,9 @@ export function PoolDetailsView({
             </button>
           </div>
 
-          {actionTab === 'deposit' && isLP && depositMode === 'single' ? (
+          {actionTab === 'deposit' && isLP && singleAssetDepositSupported && effectiveDepositMode === 'single' ? (
             <>
-              <DepositModeToggle mode={depositMode} onChange={setDepositMode} />
+              <DepositModeToggle mode={effectiveDepositMode} onChange={setDepositMode} />
               <SingleAssetDepositPanel
                 canSign={canSign}
                 networkUrl={networkUrl}
@@ -1433,7 +1592,14 @@ export function PoolDetailsView({
             </>
           ) : actionTab === 'deposit' ? (
             <>
-              {isLP && <DepositModeToggle mode={depositMode} onChange={setDepositMode} />}
+              {isLP && singleAssetDepositSupported && (
+                <DepositModeToggle mode={effectiveDepositMode} onChange={setDepositMode} />
+              )}
+              {isSorobanPool && (
+                <div className="mb-4 rounded-xl border border-[#06B6D4]/25 bg-[#06B6D4]/[0.06] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#A5D8E6]">
+                  <strong className="font-semibold text-white">{pool.protocol} Soroban deposit:</strong> dual-asset deposits are simulated and submitted through Terminal8&apos;s verified Soroban RPC flow (1.0% slippage guard).
+                </div>
+              )}
               <div className="mb-3 flex items-center justify-between text-xs">
                 <span className="font-medium text-[#9CA3AF]">You Deposit</span>
               </div>
@@ -1518,7 +1684,17 @@ export function PoolDetailsView({
                 {!isConnected
                   ? 'Connect Wallet'
                   : txState === 'signing'
-                    ? 'Waiting for wallet…'
+                    ? txStage === 'authenticating'
+                      ? 'Authenticating wallet…'
+                      : txStage === 'building'
+                        ? 'Simulating transaction…'
+                        : txStage === 'submitting'
+                          ? isSorobanPool
+                            ? 'Submitting to Soroban RPC…'
+                            : 'Submitting to Horizon…'
+                          : txStage === 'confirming'
+                            ? 'Confirming on Stellar ledger…'
+                            : 'Waiting for wallet…'
                     : `Deposit ${amount > 0 ? amount : ''} ${pool.asset}`}
               </button>
 
@@ -1529,9 +1705,33 @@ export function PoolDetailsView({
               )}
 
               {txState === 'submitted' && txHash && (
-                <TransactionReceipt hash={txHash} />
+                <TransactionReceipt
+                  details={txReceiptDetails}
+                  hash={txHash}
+                  status={txReceiptStatus}
+                  subtitle={
+                    txReceiptStatus === 'pending'
+                      ? 'Accepted by Soroban RPC and waiting for Stellar ledger finality.'
+                      : 'Your position is now active.'
+                  }
+                  title={txReceiptStatus === 'pending' ? 'Deposit submitted' : 'Deposit confirmed'}
+                />
               )}
             </>
+          ) : !withdrawSupported ? (
+            <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#101722] p-4">
+              <p className="text-sm font-semibold text-white">Withdrawals not yet enabled for {pool.protocol}</p>
+              <p className="text-xs leading-relaxed text-[#9CA3AF]">
+                Dual-asset deposits are active for {pool.protocol} pools on Stellar Testnet via Soroban RPC. On-chain withdrawal XDR building is currently supported for <strong className="text-white">Stellar Classic</strong> pools only.
+              </p>
+              <button
+                className="h-9 w-full rounded-lg bg-white/[0.08] px-3 text-xs font-semibold text-white transition hover:bg-white/[0.14]"
+                onClick={() => setActionTab('deposit')}
+                type="button"
+              >
+                Back to Deposit
+              </button>
+            </div>
           ) : (
             /* Withdraw Tab Form */
             <>

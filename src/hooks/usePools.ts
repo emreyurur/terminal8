@@ -17,10 +17,10 @@ import type {
 
 export type ApiPool = ApiPoolResponse
 
-function normalizeProtocol(protocol?: string): PoolProtocol {
+export function normalizeProtocol(protocol?: string): PoolProtocol {
   const normalized = String(protocol ?? 'classic').toLowerCase()
-  if (normalized === 'aquarius') return 'aquarius'
-  if (normalized === 'soroswap') return 'soroswap'
+  if (normalized === 'aquarius' || normalized.includes('aquarius')) return 'aquarius'
+  if (normalized === 'soroswap' || normalized.includes('soroswap')) return 'soroswap'
   return 'classic'
 }
 
@@ -123,6 +123,8 @@ export function mapApiPoolToDeFiPool(
   let assetBIssuer = pool.assetBIssuer
   let assetAContractId = pool.assetAContractId ?? null
   let assetBContractId = pool.assetBContractId ?? null
+  let assetADecimals = Number.isInteger(pool.assetADecimals) ? Number(pool.assetADecimals) : 7
+  let assetBDecimals = Number.isInteger(pool.assetBDecimals) ? Number(pool.assetBDecimals) : 7
   let reserveA = Number(pool.reserveA) || 0
   let reserveB = Number(pool.reserveB) || 0
   let assetsSwapped = false
@@ -134,6 +136,8 @@ export function mapApiPoolToDeFiPool(
     assetBIssuer = pool.assetAIssuer
     assetAContractId = pool.assetBContractId ?? null
     assetBContractId = pool.assetAContractId ?? null
+    assetADecimals = Number.isInteger(pool.assetBDecimals) ? Number(pool.assetBDecimals) : 7
+    assetBDecimals = Number.isInteger(pool.assetADecimals) ? Number(pool.assetADecimals) : 7
     reserveA = Number(pool.reserveB) || 0
     reserveB = Number(pool.reserveA) || 0
     assetsSwapped = true
@@ -144,6 +148,8 @@ export function mapApiPoolToDeFiPool(
     assetBIssuer = pool.assetAIssuer
     assetAContractId = pool.assetBContractId ?? null
     assetBContractId = pool.assetAContractId ?? null
+    assetADecimals = Number.isInteger(pool.assetBDecimals) ? Number(pool.assetBDecimals) : 7
+    assetBDecimals = Number.isInteger(pool.assetADecimals) ? Number(pool.assetADecimals) : 7
     reserveA = Number(pool.reserveB) || 0
     reserveB = Number(pool.reserveA) || 0
     assetsSwapped = true
@@ -157,13 +163,22 @@ export function mapApiPoolToDeFiPool(
 
   const normalizedDataStatus = pool.dataStatus as PoolDataStatus | undefined
   const normalizedReserveStatus = pool.reserveDataStatus as ReserveDataStatus | undefined
-  const depositSupported = protocolKey === 'classic' && reserveA > 0 && reserveB > 0
+  const classicFallbackSupported = protocolKey === 'classic' && reserveA > 0 && reserveB > 0
+  const depositSupported =
+    typeof pool.depositSupported === 'boolean' ? pool.depositSupported : classicFallbackSupported
+  const singleAssetDepositSupported =
+    typeof pool.singleAssetDepositSupported === 'boolean'
+      ? pool.singleAssetDepositSupported
+      : classicFallbackSupported
+  const withdrawSupported =
+    typeof pool.withdrawSupported === 'boolean' ? pool.withdrawSupported : classicFallbackSupported
 
   return {
     id: pool.id,
     protocol: formatProtocolLabel(pool.protocol),
     protocolKey,
     network: pool.network ?? 'testnet',
+    poolType: pool.type,
     sourcePoolId: pool.sourcePoolId ?? pool.id,
     category: 'AMM LP',
     asset: assetA,
@@ -172,6 +187,8 @@ export function mapApiPoolToDeFiPool(
     assetBIssuer,
     assetAContractId,
     assetBContractId,
+    assetADecimals,
+    assetBDecimals,
     assetsSwapped,
     apy,
     rewardApy,
@@ -197,6 +214,8 @@ export function mapApiPoolToDeFiPool(
     metricsObservedAt: pool.metricsObservedAt ?? null,
     lastSyncedAt: pool.lastSyncedAt,
     depositSupported,
+    singleAssetDepositSupported,
+    withdrawSupported,
     method: 'addLiquidity()',
     rationale: `Add liquidity to the ${assetA} / ${assetB} pool on ${formatProtocolLabel(pool.protocol)} (${(feeBp / 100).toFixed(2)}% swap fee).`,
     contractId: pool.sourcePoolId ?? pool.id,
@@ -204,15 +223,42 @@ export function mapApiPoolToDeFiPool(
   }
 }
 
+export function formatTokenDecimalAmount(value: number, decimals = 7): string {
+  if (!Number.isFinite(value) || value <= 0) return '0'
+  const safeDecimals = Number.isInteger(decimals) ? Math.max(0, Math.min(18, decimals)) : 7
+  const fixed = value.toFixed(safeDecimals)
+  const trimmed = fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed
+  return trimmed || '0'
+}
+
 export function toBackendDepositAmounts(
-  pool: Pick<DeFiPool, 'assetsSwapped'>,
+  pool: Pick<DeFiPool, 'assetsSwapped' | 'assetADecimals' | 'assetBDecimals'>,
   primaryAmount: number,
   secondaryAmount: number,
 ): { amountA: number; amountB: number } {
+  const decimalsPrimary = pool.assetADecimals ?? 7
+  const decimalsSecondary = pool.assetBDecimals ?? 7
+  const roundedPrimary = Number(formatTokenDecimalAmount(primaryAmount, decimalsPrimary))
+  const roundedSecondary = Number(formatTokenDecimalAmount(secondaryAmount, decimalsSecondary))
   if (pool.assetsSwapped) {
-    return { amountA: secondaryAmount, amountB: primaryAmount }
+    return { amountA: roundedSecondary, amountB: roundedPrimary }
   }
-  return { amountA: primaryAmount, amountB: secondaryAmount }
+  return { amountA: roundedPrimary, amountB: roundedSecondary }
+}
+
+export function toBackendDepositDecimalAmounts(
+  pool: Pick<DeFiPool, 'assetsSwapped' | 'assetADecimals' | 'assetBDecimals'>,
+  primaryAmount: number,
+  secondaryAmount: number,
+): { amountA: string; amountB: string } {
+  const decimalsPrimary = pool.assetADecimals ?? 7
+  const decimalsSecondary = pool.assetBDecimals ?? 7
+  const formattedPrimary = formatTokenDecimalAmount(primaryAmount, decimalsPrimary)
+  const formattedSecondary = formatTokenDecimalAmount(secondaryAmount, decimalsSecondary)
+  if (pool.assetsSwapped) {
+    return { amountA: formattedSecondary, amountB: formattedPrimary }
+  }
+  return { amountA: formattedPrimary, amountB: formattedSecondary }
 }
 
 export type PoolsState =

@@ -124,5 +124,6 @@ describe('riskProfileApi', () => {
     expect(isPreferredLevelAllowed('HIGH', 'LOW')).toBe(true)
     expect(reasonCodeLabel('WITHIN_RISK_TOLERANCE')).toBe('Matches risk tolerance')
     expect(reasonCodeLabel('CLASSIC_DEPOSIT_SUPPORTED')).toBe('Deposit ready')
+    expect(reasonCodeLabel('SOROBAN_DEPOSIT_SUPPORTED')).toBe('Soroban deposit ready')
   })
 })

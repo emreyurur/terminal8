@@ -28,8 +28,8 @@ const ApiTesterView = lazy(() =>
 export type { AppPage } from './lib/appRoutes'
 
 const initialLines: TerminalLine[] = [
-  { id: 'boot-1', kind: 'log', text: 'Terminal8 wallet session ready. Type help for commands.' },
-  { id: 'boot-2', kind: 'log', text: 'positions - deposit - withdraw - balance - network' },
+  { id: 'boot-1', kind: 'log', text: 'Terminal8 CLI ready (Classic, Aquarius & Soroswap). Type help for commands.' },
+  { id: 'boot-2', kind: 'log', text: 'pools · positions · deposit · withdraw · status · balance · network' },
 ]
 
 function getBestTokenBalance(balances: WalletBalance[], code: string): number {
@@ -237,6 +237,7 @@ function AppInner() {
 
   const commandContext = useMemo<CommandContext>(
     () => ({
+      balances,
       networkPassphrase,
       networkUrl,
       pools: terminalPools,
@@ -248,7 +249,7 @@ function AppInner() {
       onPositionAdded: handlePositionAdded,
       onWithdrawn: handleWithdrawn,
     }),
-    [networkPassphrase, networkUrl, terminalPools, localPositions, publicKey, status, xlmBalance, usdcBalance, handlePositionAdded, handleWithdrawn],
+    [balances, networkPassphrase, networkUrl, terminalPools, localPositions, publicKey, status, xlmBalance, usdcBalance, handlePositionAdded, handleWithdrawn],
   )
 
   const handleLaunchApp = () => {
@@ -269,7 +270,8 @@ function AppInner() {
       <Header
         activePage={activePage}
         onPageChange={setActivePage}
-        onToggleTerminal={() => setTerminalOpen(true)}
+        onToggleTerminal={() => setTerminalOpen((v) => !v)}
+        terminalOpen={terminalOpen}
         unreadAlerts={alertsModel.unreadCount}
         notificationsOpen={notificationPanel?.scope === notificationScope}
         onOpenNotifications={() => openNotifications()}

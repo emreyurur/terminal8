@@ -8,10 +8,13 @@ import {
   fetchPoolSourcesStatus,
   getPortfolioFromApi,
   getStoredJwtToken,
+  getTransactionStatusFromApi,
   loginWithFreighterFlow,
   signToString,
+  submitPreparedTransactionWithRetry,
   submitToHorizon,
   syncPortfolioToApi,
+  waitForTransactionFinality,
   type BuildTransactionResponse,
   type PoolProtocolFilter,
   type PoolSortField,
@@ -57,11 +60,14 @@ export function ApiTesterView() {
   const [buildResult, setBuildResult] = useState<string>('Waiting for request...')
   const [pendingTx, setPendingTx] = useState<BuildTransactionResponse | null>(null)
 
-  // Submit state
+  // Submit & status state
   const [submitLoading, setSubmitLoading] = useState(false)
   const [submitStatus, setSubmitStatus] = useState<string>('')
   const [submitError, setSubmitError] = useState<boolean>(false)
   const [submitResult, setSubmitResult] = useState<string>('')
+  const [statusHash, setStatusHash] = useState<string>('')
+  const [statusLoading, setStatusLoading] = useState<boolean>(false)
+  const [statusResult, setStatusResult] = useState<string>('')
 
   const handleLogin = async () => {
     setAuthError(false)
@@ -164,7 +170,7 @@ export function ApiTesterView() {
         action,
         slippageBps: parseInt(slippageBps, 10) || 0,
         ...(action === 'DEPOSIT'
-          ? { amountA: parseFloat(amountA), amountB: parseFloat(amountB) }
+          ? { amountA: amountA.trim(), amountB: amountB.trim() }
           : { shareAmount: parseFloat(shareAmount) }),
       }
       const data = await buildTransactionFromApi(params, jwtToken)
@@ -193,26 +199,69 @@ export function ApiTesterView() {
         walletPublicKey,
       )
 
-      setSubmitStatus('Signed. Submitting to Stellar Horizon Testnet...')
-      const submitData = await submitToHorizon(signedTx)
-      const txHash = (submitData as { hash?: string; id?: string }).hash || (submitData as { id?: string }).id || ''
+      if (pendingTx.submissionMethod === 'rpc') {
+        if (!pendingTx.preparationId) {
+          throw new Error('Soroban build response did not include preparationId.')
+        }
+        setSubmitStatus('Signed. Submitting via POST /api/v1/transactions/submit...')
+        const rpcSubmit = await submitPreparedTransactionWithRetry(
+          { preparationId: pendingTx.preparationId, signedXdr: signedTx },
+          { token: jwtToken, expiresAt: pendingTx.expiresAt },
+        )
+        setStatusHash(rpcSubmit.hash)
+        setSubmitStatus('Accepted by Soroban RPC (pending). Polling GET /api/v1/transactions/:hash/status...')
+        setSubmitResult(JSON.stringify(rpcSubmit, null, 2))
 
-      setSubmitStatus('Transaction submitted. Synchronizing portfolio...')
-      setSubmitResult(
-        `Hash: ${txHash || 'Success'}\nLedger: ${(submitData as { ledger?: number }).ledger || 'N/A'}`,
-      )
+        const finalStatus = await waitForTransactionFinality(rpcSubmit.hash, {
+          token: jwtToken,
+          onPoll: (latest) => {
+            setStatusResult(JSON.stringify(latest, null, 2))
+          },
+        })
+        setStatusResult(JSON.stringify(finalStatus, null, 2))
+        if (finalStatus.status === 'failed') {
+          throw new Error(finalStatus.failureReason || 'Transaction failed on Stellar ledger.')
+        }
+        setSubmitStatus(
+          finalStatus.status === 'success'
+            ? 'Soroban deposit confirmed on Stellar ledger.'
+            : 'Transaction submitted and still pending ledger finality.',
+        )
+      } else {
+        setSubmitStatus('Signed. Submitting to Stellar Horizon Testnet...')
+        const submitData = await submitToHorizon(signedTx)
+        const txHash = (submitData as { hash?: string; id?: string }).hash || (submitData as { id?: string }).id || ''
 
-      if (txHash) {
-        await syncPortfolioToApi({ poolId, txHash }, jwtToken)
+        setSubmitStatus('Transaction submitted. Synchronizing portfolio...')
+        setSubmitResult(
+          `Hash: ${txHash || 'Success'}\nLedger: ${(submitData as { ledger?: number }).ledger || 'N/A'}`,
+        )
+
+        if (txHash) {
+          await syncPortfolioToApi({ poolId, txHash }, jwtToken)
+        }
+
+        setSubmitStatus('Transaction confirmed and portfolio synchronized.')
       }
-
-      setSubmitStatus('Transaction confirmed and portfolio synchronized.')
     } catch (err) {
       setSubmitError(true)
       setSubmitStatus('Transaction failed')
       setSubmitResult(err instanceof Error ? err.message : String(err))
     } finally {
       setSubmitLoading(false)
+    }
+  }
+
+  const handleCheckTxStatus = async () => {
+    if (!jwtToken || !statusHash.trim()) return
+    setStatusLoading(true)
+    try {
+      const data = await getTransactionStatusFromApi(statusHash.trim(), jwtToken)
+      setStatusResult(JSON.stringify(data, null, 2))
+    } catch (err) {
+      setStatusResult(`API Error: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setStatusLoading(false)
     }
   }
 
@@ -400,7 +449,9 @@ export function ApiTesterView() {
       <div className="space-y-4 rounded-2xl border border-white/10 bg-[#0C1118] p-6 shadow-xl">
         <div>
           <h2 className="text-lg font-semibold text-[#F0F0F0]">5. Transaction Builder (Orchestrator)</h2>
-          <p className="mt-1 text-sm text-[#9CA3AF]">Generate XDR for Classic DEPOSIT or WITHDRAW operations.</p>
+          <p className="mt-1 text-sm text-[#9CA3AF]">
+            Generate XDR for Classic, Aquarius, or Soroswap DEPOSIT (or Classic WITHDRAW), submit signed envelopes, and poll ledger status.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -496,7 +547,9 @@ export function ApiTesterView() {
         {pendingTx && (
           <div className="mt-4 space-y-3 rounded-xl border border-[#35D49A]/30 bg-[#35D49A]/10 p-4">
             <p className="text-sm font-semibold text-[#35D49A]">
-              XDR ready. Sign with your wallet and submit to Horizon Testnet.
+              {pendingTx.submissionMethod === 'rpc'
+                ? 'Soroban XDR ready. Sign with your wallet and submit via POST /api/v1/transactions/submit.'
+                : 'Classic XDR ready. Sign with your wallet and submit to Horizon Testnet.'}
             </p>
             <button
               onClick={handleSignAndSubmit}
@@ -520,6 +573,34 @@ export function ApiTesterView() {
             )}
           </div>
         )}
+
+        <div className="space-y-3 border-t border-white/10 pt-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">
+            Inspect Soroban Transaction Status (GET /api/v1/transactions/:hash/status)
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={statusHash}
+              onChange={(e) => setStatusHash(e.target.value)}
+              placeholder="64-character hex transaction hash"
+              className="min-w-[240px] flex-1 rounded-xl border border-white/10 bg-[#080B10] px-3 py-2 font-mono text-xs text-[#F0F0F0] focus:border-[#F2C12E] focus:outline-none"
+            />
+            <button
+              onClick={() => void handleCheckTxStatus()}
+              disabled={!jwtToken || !statusHash.trim() || statusLoading}
+              className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/10 disabled:opacity-50"
+              type="button"
+            >
+              {statusLoading ? 'Checking...' : 'GET /:hash/status'}
+            </button>
+          </div>
+          {statusResult && (
+            <pre className="max-h-48 overflow-y-auto rounded-xl border border-white/10 bg-[#080B10] p-3 font-mono text-xs text-[#E5E7EB]">
+              {statusResult}
+            </pre>
+          )}
+        </div>
       </div>
     </div>
   )

@@ -7,7 +7,13 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { WalletStatus } from '../types/stellar'
 import { WalletContext } from './walletContextValue'
 import { classifyWalletError, isWalletCancellationError } from '../lib/walletErrors'
-import { clearStoredJwtToken, getStoredJwtOwner } from '../services/terminal8Api'
+import {
+  clearStoredJwtToken,
+  getStoredJwtOwner,
+  getStoredJwtToken,
+  loginWithFreighterFlow,
+} from '../services/terminal8Api'
+import { signWithConnectedWallet } from '../services/walletSigner'
 
 export type { WalletErrorType } from '../lib/walletErrors'
 
@@ -100,6 +106,18 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       const previousOwner = getStoredJwtOwner()
       if ((publicKey && publicKey !== address) || (previousOwner && previousOwner !== address)) {
         clearStoredJwtToken()
+      }
+
+      // Authenticate immediately as part of connecting the wallet so Portfolio,
+      // Risk Profile, and Alerts load in a single flow without extra Sign In clicks.
+      if (!getStoredJwtToken(address)) {
+        try {
+          await loginWithFreighterFlow(address, signWithConnectedWallet)
+        } catch (authErr) {
+          // If the user declines the auth signature or the API is temporarily unreachable,
+          // keep the wallet connected so they can still browse and sign in later.
+          console.warn('Initial wallet sign-in skipped:', authErr)
+        }
       }
 
       const resolvedNetworkUrl = import.meta.env.VITE_HORIZON_TESTNET_URL || 'https://horizon-testnet.stellar.org'

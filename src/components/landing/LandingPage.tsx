@@ -20,7 +20,7 @@ const sections = [
 ]
 
 const questions = [
-  { question: 'What is Terminal8?', answer: 'Terminal8 is a non-custodial DeFi interface on Stellar. You can discover live liquidity pools across Stellar Classic, Aquarius, and Soroswap, complete a short risk assessment for personalized recommendations, deposit into Classic pools, manage positions, and configure alerts in one place. The current application runs on Stellar Testnet.' },
+  { question: 'What is Terminal8?', answer: 'Terminal8 is a non-custodial DeFi interface on Stellar. You can discover live liquidity pools across Stellar Classic, Aquarius, and Soroswap, complete a short risk assessment for personalized recommendations, deposit into supported pools, manage positions, and configure alerts in one place. The current application runs on Stellar Testnet.' },
   { question: 'Do I need both assets to enter a pool?', answer: 'No. You can supply both assets or choose the single-asset deposit flow on supported Stellar Classic pools. With a single asset, the app prepares the swap and liquidity deposit for you to review and approve in your wallet.' },
   { question: 'Who controls my funds?', answer: 'You keep control of your wallet and approve on-chain transactions. Terminal8 does not ask for your seed phrase or private keys. After a deposit, your liquidity is subject to the pool and its underlying protocol.' },
   { question: 'Which wallets can I connect?', answer: 'The wallet selector supports Varial (formerly Freighter), xBull, LOBSTR, and Albedo via Stellar Wallets Kit. Authentication, deposits, withdrawals, and on-chain voting sign through your connected Testnet wallet.' },

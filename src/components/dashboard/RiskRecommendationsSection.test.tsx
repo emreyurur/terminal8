@@ -70,13 +70,29 @@ describe('RiskRecommendationsSection', () => {
             reasonCodes: ['WITHIN_RISK_TOLERANCE', 'CLASSIC_DEPOSIT_SUPPORTED', 'HIGH_HEALTH_SCORE'],
             depositSupported: true,
           },
+          {
+            poolId: 'aqua-xlm-usdc',
+            protocol: 'aquarius',
+            assetACode: 'AQUA',
+            assetAIssuer: null,
+            assetBCode: 'XLM',
+            assetBIssuer: null,
+            feeBp: 30,
+            poolRiskLevel: 'MEDIUM',
+            healthScore: 76,
+            tvlUsd: 420_000,
+            estimatedApy: 0.085,
+            riskEvaluatedAt: '2026-11-29T06:00:00.000Z',
+            reasonCodes: ['WITHIN_RISK_TOLERANCE', 'SOROBAN_DEPOSIT_SUPPORTED'],
+            depositSupported: true,
+          },
         ],
         page: 1,
         limit: 6,
-        total: 1,
+        total: 2,
         totalPages: 1,
       },
-      recommendedPoolIds: new Set(['classic-xlm-usdc']),
+      recommendedPoolIds: new Set(['classic-xlm-usdc', 'aqua-xlm-usdc']),
       setPreferredLevel,
     })
 
@@ -94,6 +110,9 @@ describe('RiskRecommendationsSection', () => {
     expect(screen.getByText('4.12%')).toBeInTheDocument()
     expect(screen.getByText('XLM / USDC')).toBeInTheDocument()
     expect(screen.getByText('85/100')).toBeInTheDocument()
+    expect(screen.getByText('AQUA / XLM')).toBeInTheDocument()
+    expect(screen.getByText('Aquarius')).toBeInTheDocument()
+    expect(screen.getByText('Soroban deposit ready')).toBeInTheDocument()
 
     // Conservative (LOW) is allowed when calculatedLevel is MEDIUM
     const conservativeBtn = screen.getByRole('button', { name: 'Conservative' })
@@ -105,7 +124,7 @@ describe('RiskRecommendationsSection', () => {
     expect(setPreferredLevel).toHaveBeenCalledWith('LOW')
 
     // Clicking Deposit into Pool navigates directly to the pool
-    fireEvent.click(screen.getByRole('button', { name: /Deposit into Pool/i }))
+    fireEvent.click(screen.getAllByRole('button', { name: /Deposit into Pool/i })[0])
     expect(onSelectPool).toHaveBeenCalledWith('classic-xlm-usdc')
   })
 })

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { mapApiPoolToDeFiPool, prioritizeXlmPool, toBackendDepositAmounts, type ApiPool } from './usePools'
+import {
+  mapApiPoolToDeFiPool,
+  prioritizeXlmPool,
+  toBackendDepositAmounts,
+  toBackendDepositDecimalAmounts,
+  type ApiPool,
+} from './usePools'
 
 function pool(id: string, assetACode: string, assetBCode: string): ApiPool {
   return {
@@ -117,6 +123,8 @@ describe('mapApiPoolToDeFiPool', () => {
     expect(aquariusPool.protocol).toBe('Aquarius AMM')
     expect(aquariusPool.protocolKey).toBe('aquarius')
     expect(aquariusPool.depositSupported).toBe(false)
+    expect(aquariusPool.singleAssetDepositSupported).toBe(false)
+    expect(aquariusPool.withdrawSupported).toBe(false)
     expect(aquariusPool.apy).toBeCloseTo(6.25, 4)
     expect(aquariusPool.rewardApy).toBeCloseTo(1.5, 4)
     expect(aquariusPool.tvlRaw).toBe(250000.5)
@@ -124,6 +132,25 @@ describe('mapApiPoolToDeFiPool', () => {
     expect(aquariusPool.volume24h).toBe('$14.5K')
     expect(aquariusPool.compositeScore).toBe(78.4)
     expect(aquariusPool.risk).toBe('Conservative')
+
+    const enabledSorobanPool = mapApiPoolToDeFiPool({
+      ...pool('soroswap-1', 'USDC', 'XLM'),
+      protocol: 'soroswap',
+      depositSupported: true,
+      singleAssetDepositSupported: false,
+      withdrawSupported: false,
+      assetADecimals: 6,
+      assetBDecimals: 7,
+    })
+    expect(enabledSorobanPool.protocol).toBe('Soroswap AMM')
+    expect(enabledSorobanPool.depositSupported).toBe(true)
+    expect(enabledSorobanPool.singleAssetDepositSupported).toBe(false)
+    expect(enabledSorobanPool.withdrawSupported).toBe(false)
+    expect(enabledSorobanPool.assetsSwapped).toBe(true)
+    expect(toBackendDepositDecimalAmounts(enabledSorobanPool, 10.123456789, 5.123456789)).toEqual({
+      amountA: '5.123457',
+      amountB: '10.1234568',
+    })
 
     const classicPool = mapApiPoolToDeFiPool({
       ...pool('classic-1', 'XLM', 'USDC'),
@@ -135,6 +162,8 @@ describe('mapApiPoolToDeFiPool', () => {
     })
     expect(classicPool.protocol).toBe('Stellar Classic')
     expect(classicPool.depositSupported).toBe(true)
+    expect(classicPool.singleAssetDepositSupported).toBe(true)
+    expect(classicPool.withdrawSupported).toBe(true)
     expect(classicPool.apy).toBeCloseTo(0.0201, 4)
   })
 

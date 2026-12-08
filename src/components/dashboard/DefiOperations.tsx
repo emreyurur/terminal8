@@ -10,8 +10,11 @@ import {
   X,
 } from 'lucide-react'
 import xlmLogo from '../../assets/xlm.svg'
+import stellarLogo from '../../assets/stellar.svg'
 import usdcLogo from '../../assets/usdc.svg'
-import aquaLogo from '../../assets/aquaris.svg'
+import eurcLogo from '../../assets/eurc.svg'
+import aquaLogo from '../../assets/aquarius.png'
+import soroswapLogo from '../../assets/soroswap.svg'
 import { useWallet } from '../../context/useWallet'
 import { formatSignedCurrency } from '../../lib/format'
 import { applyLivePoolApys } from '../../lib/positions'
@@ -23,7 +26,7 @@ import {
   type SortOrder,
 } from '../../services/terminal8Api'
 import { usePortfolioDashboard } from '../../hooks/usePortfolioDashboard'
-import { usePoolCatalog, mapApiPoolToDeFiPool } from '../../hooks/usePools'
+import { usePoolCatalog, mapApiPoolToDeFiPool, normalizeProtocol } from '../../hooks/usePools'
 import type { RiskProfileModel } from '../../hooks/useRiskProfile'
 import type { DeFiPool, LocalPosition, PoolDataStatus, RiskProfile, WalletBalance } from '../../types/stellar'
 import { MetricValueFallback } from './MetricValueFallback'
@@ -181,6 +184,15 @@ function TokenAvatar({ code = 'XLM' }: { code?: string; size?: string }) {
         alt={code}
         className="size-7 shrink-0 rounded-full bg-[#12121A] p-0.5 ring-2 ring-[#0D0D12]"
         src={usdcLogo}
+      />
+    )
+  }
+  if (upper === 'EURC') {
+    return (
+      <img
+        alt={code}
+        className="size-7 shrink-0 rounded-full bg-[#12121A] p-0.5 ring-2 ring-[#0D0D12]"
+        src={eurcLogo}
       />
     )
   }
@@ -427,7 +439,13 @@ export function DefiOperations({
 
   const { connect, publicKey, status: walletStatus } = useWallet()
   const connected = walletStatus === 'CONNECTED' && Boolean(publicKey)
-  const { state: portfolioDashboardState, refresh: refreshPortfolio } = usePortfolioDashboard(publicKey)
+  const {
+    state: portfolioDashboardState,
+    refresh: refreshPortfolio,
+    signIn: signInPortfolio,
+    signingIn: signingInPortfolio,
+    signInError: portfolioSignInError,
+  } = usePortfolioDashboard(publicKey)
   const catalog = usePoolCatalog(catalogQuery)
   const [transactionMetricsSyncing, setTransactionMetricsSyncing] = useState(false)
   const metricsRefreshGeneration = useRef(0)
@@ -477,8 +495,10 @@ export function DefiOperations({
 
   const isRefreshingPools = refreshSpinning || catalog.isFetching
 
+  const portfolioAuthRequired = portfolioDashboardState.status === 'auth_required'
   const positionMetricsLoading =
-    transactionMetricsSyncing || portfolioDashboardState.status === 'idle' || portfolioDashboardState.status === 'loading'
+    transactionMetricsSyncing || portfolioDashboardState.status === 'loading'
+  const metricFallbackLabel = portfolioAuthRequired ? 'Sign in' : 'Unavailable'
   const activePools = catalog.pools
 
   useEffect(() => {
@@ -553,26 +573,31 @@ export function DefiOperations({
 
   const positionPools: DeFiPool[] = useMemo(
     () =>
-      displayPositions.map((pos) => ({
-        id: pos.poolId,
-        asset: pos.asset || 'XLM',
-        protocol: pos.protocol || 'Stellar Classic',
-        protocolKey: 'classic',
-        depositSupported: true,
-        apy: Number.isFinite(Number(pos.apy)) ? Number(pos.apy) : 0,
-        apyAvailable: Number.isFinite(Number(pos.apy)),
-        tvl: '--',
-        tvlRaw: 0,
-        depositsAvailable: false,
-        risk: 'Conservative',
-        riskDataAvailable: false,
-        category: 'AMM LP',
-        feeBp: 30,
-        reputation: { liquidity: 0, age: 0, audit: 0, activity: 0 },
-        method: 'addLiquidity()',
-        rationale: 'Active user position liquidity pool.',
-        contractId: pos.poolId || 'StellarClassicPool',
-      })),
+      displayPositions.map((pos) => {
+        const protocolKey = normalizeProtocol(pos.protocol)
+        return {
+          id: pos.poolId,
+          asset: pos.asset || 'XLM',
+          protocol: pos.protocol || 'Stellar Classic',
+          protocolKey,
+          depositSupported: true,
+          singleAssetDepositSupported: protocolKey === 'classic',
+          withdrawSupported: protocolKey === 'classic',
+          apy: Number.isFinite(Number(pos.apy)) ? Number(pos.apy) : 0,
+          apyAvailable: Number.isFinite(Number(pos.apy)),
+          tvl: '--',
+          tvlRaw: 0,
+          depositsAvailable: false,
+          risk: 'Conservative',
+          riskDataAvailable: false,
+          category: 'AMM LP',
+          feeBp: 30,
+          reputation: { liquidity: 0, age: 0, audit: 0, activity: 0 },
+          method: 'addLiquidity()',
+          rationale: 'Active user position liquidity pool.',
+          contractId: pos.poolId || 'StellarClassicPool',
+        }
+      }),
     [displayPositions],
   )
 
@@ -637,7 +662,10 @@ export function DefiOperations({
 
   const hasOpenPosition = displayPositions.length > 0
   const portfolioCheckComplete =
-    !publicKey || portfolioDashboardState.status === 'success' || portfolioDashboardState.status === 'error'
+    !publicKey ||
+    portfolioDashboardState.status === 'success' ||
+    portfolioDashboardState.status === 'error' ||
+    portfolioDashboardState.status === 'auth_required'
   const shouldShowXlmGuide = showXlmGuide && !hasOpenPosition && !hasCompletedXlmTestnetGuide() && portfolioCheckComplete
 
   useEffect(() => {
@@ -714,24 +742,49 @@ export function DefiOperations({
       {/* ── My Positions Section ── */}
       {displayPositions.length > 0 && (
         <div className="space-y-6">
-          <div>
-            <h2 className="text-lg font-medium text-white">My positions</h2>
-            <p className="mt-1 text-sm text-[#9CA3AF]">Track supplied liquidity and accrued yield.</p>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-lg font-medium text-white">My positions</h2>
+              <p className="mt-1 text-sm text-[#9CA3AF]">Track supplied liquidity and accrued yield.</p>
+            </div>
+            {portfolioAuthRequired && (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#3B82F6]/25 bg-[#101722] px-4 py-2.5">
+                <span className="text-xs text-[#98A6B7]">
+                  Sign in to load live USD supplied values and earned yield.
+                </span>
+                <button
+                  className="h-8 shrink-0 rounded-lg bg-[#F2C12E] px-3.5 text-xs font-semibold text-[#0D0D12] transition hover:bg-[#FDE047] disabled:opacity-50"
+                  disabled={signingInPortfolio}
+                  onClick={() => void signInPortfolio()}
+                  type="button"
+                >
+                  {signingInPortfolio ? 'Signing in…' : 'Sign In'}
+                </button>
+              </div>
+            )}
           </div>
 
+          {portfolioSignInError && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+              {portfolioSignInError}
+            </div>
+          )}
+
           {(() => {
-            const hasCompleteValues = displayPositions.every((position) => Number.isFinite(position.currentValueUsd))
-            const totalValUsd = hasCompleteValues
-              ? displayPositions.reduce((acc, position) => acc + Number(position.currentValueUsd), 0)
-              : null
+            const valuedPositions = displayPositions.filter((position) => Number.isFinite(position.currentValueUsd))
+            const totalValUsd =
+              valuedPositions.length > 0
+                ? valuedPositions.reduce((acc, position) => acc + Number(position.currentValueUsd), 0)
+                : null
             const weightedApy =
               totalValUsd !== null && totalValUsd > 0
-                ? displayPositions.reduce((acc, p) => acc + Number(p.currentValueUsd) * p.apy, 0) / Number(totalValUsd)
+                ? valuedPositions.reduce((acc, p) => acc + Number(p.currentValueUsd) * p.apy, 0) / Number(totalValUsd)
                 : displayPositions.reduce((acc, p) => acc + p.apy, 0) / (displayPositions.length || 1)
-            const hasCompletePnl = displayPositions.every((position) => Number.isFinite(position.pnlUsd))
-            const totalEarnedUsd = hasCompletePnl
-              ? displayPositions.reduce((acc, position) => acc + Number(position.pnlUsd), 0)
-              : null
+            const pnlPositions = displayPositions.filter((position) => Number.isFinite(position.pnlUsd))
+            const totalEarnedUsd =
+              pnlPositions.length > 0
+                ? pnlPositions.reduce((acc, position) => acc + Number(position.pnlUsd), 0)
+                : null
             const displayCount = displayPositions.length
             const displayApy = Number.isFinite(weightedApy) ? weightedApy : 0
 
@@ -744,7 +797,11 @@ export function DefiOperations({
                 <div className="border-l border-white/[0.07] p-4 sm:px-5">
                   <p className="text-xs text-[#718096]">Supplied</p>
                   <p className="font-terminal mt-1.5 flex h-7 items-center text-lg font-medium tabular-nums text-white">
-                    {totalValUsd === null ? <MetricValueFallback loading={positionMetricsLoading} /> : `$${formatUsd(totalValUsd)}`}
+                    {totalValUsd === null ? (
+                      <MetricValueFallback label={metricFallbackLabel} loading={positionMetricsLoading} />
+                    ) : (
+                      `$${formatUsd(totalValUsd)}`
+                    )}
                   </p>
                 </div>
                 <div className="border-t border-white/[0.07] p-4 sm:px-5 lg:border-l lg:border-t-0">
@@ -761,7 +818,7 @@ export function DefiOperations({
                     }`}
                   >
                     {totalEarnedUsd === null ? (
-                      <MetricValueFallback loading={positionMetricsLoading} />
+                      <MetricValueFallback label={metricFallbackLabel} loading={positionMetricsLoading} />
                     ) : (
                       formatEarnedUsd(totalEarnedUsd)
                     )}
@@ -817,7 +874,7 @@ export function DefiOperations({
                       <span className="col-start-1 flex min-h-5 items-center gap-1 text-xs text-[#98A6B7]">
                         {formatTokenAmount(pos.amount)} {pos.asset} <span aria-hidden="true">&middot;</span>{' '}
                         {posValUsd === null ? (
-                          <MetricValueFallback compact loading={positionMetricsLoading} />
+                          <MetricValueFallback compact label={metricFallbackLabel} loading={positionMetricsLoading} />
                         ) : (
                           `$${formatUsd(posValUsd)}`
                         )}
@@ -828,7 +885,7 @@ export function DefiOperations({
                         }`}
                       >
                         {earnedUsd === null ? (
-                          <MetricValueFallback compact loading={positionMetricsLoading} />
+                          <MetricValueFallback compact label={metricFallbackLabel} loading={positionMetricsLoading} />
                         ) : (
                           formatEarnedUsd(earnedUsd)
                         )}
@@ -849,7 +906,7 @@ export function DefiOperations({
                         </p>
                         <p className="mt-0.5 flex min-h-5 items-center text-xs text-[#718096]">
                           {posValUsd === null ? (
-                            <MetricValueFallback compact loading={positionMetricsLoading} />
+                            <MetricValueFallback compact label={metricFallbackLabel} loading={positionMetricsLoading} />
                           ) : (
                             `$${formatUsd(posValUsd)}`
                           )}
@@ -863,7 +920,7 @@ export function DefiOperations({
                           }`}
                         >
                           {earnedUsd === null ? (
-                            <MetricValueFallback compact loading={positionMetricsLoading} />
+                            <MetricValueFallback compact label={metricFallbackLabel} loading={positionMetricsLoading} />
                           ) : (
                             formatEarnedUsd(earnedUsd)
                           )}
@@ -1045,13 +1102,15 @@ export function DefiOperations({
                   setPage(1)
                 }}
                 type="button"
-                className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-medium transition-all ${
+                className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-4 text-xs font-medium transition-colors ${
                   protocolFilter === tab.key
-                    ? 'border border-[#F2C12E]/55 bg-[#F2C12E]/10 text-white'
-                    : 'bg-[#141A24] text-[#98A6B7] hover:bg-[#19212D] hover:text-white'
+                    ? 'border-[#F2C12E]/55 bg-[#F2C12E]/10 text-white'
+                    : 'border-transparent bg-[#141A24] text-[#98A6B7] hover:bg-[#19212D] hover:text-white'
                 }`}
               >
-                {tab.key === 'aquarius' && <img src={aquaLogo} alt="" className="size-3.5 rounded-full" />}
+                {tab.key === 'classic' && <img src={stellarLogo} alt="" className="size-4" />}
+                {tab.key === 'aquarius' && <img src={aquaLogo} alt="" className="size-4 rounded-full" />}
+                {tab.key === 'soroswap' && <img src={soroswapLogo} alt="" className="size-4" />}
                 <span>{tab.label}</span>
               </button>
             ))}
@@ -1300,7 +1359,7 @@ export function DefiOperations({
                 riskProfileModel.recommendedPoolIds.has(pool.id) ||
                 (!riskProfileModel.completedProfile && pool.riskDataAvailable && riskProfile ? pool.risk === riskProfile : false)
               const statusBadge = dataStatusMeta(pool.dataStatus)
-              const canDirectDeposit = pool.depositSupported !== false && pool.protocolKey === 'classic'
+              const canDirectDeposit = pool.depositSupported === true
 
               return (
                 <div key={pool.id}>

@@ -1,8 +1,14 @@
-import { toBackendDepositAmounts } from '../../hooks/usePools'
+import { toBackendDepositAmounts, toBackendDepositDecimalAmounts } from '../../hooks/usePools'
 import { computeWithdrawShares } from '../../lib/lpShares'
-import { executeApiPoolTransaction, getOnChainLpShares } from '../../services/terminal8Api'
+import { estimateSecondaryAmount } from '../../services/soroswapLiquidity'
+import {
+  executeApiPoolTransaction,
+  getOnChainLpShares,
+  getTransactionStatusFromApi,
+  type TransactionExecutionStage,
+} from '../../services/terminal8Api'
 import { signWithConnectedWallet } from '../../services/walletSigner'
-import type { DeFiPool, LocalPosition } from '../../types/stellar'
+import type { DeFiPool, LocalPosition, WalletBalance } from '../../types/stellar'
 
 export type TerminalLine =
   | { id: string; kind: 'log' | 'success' | 'error' | 'command'; text: string }
@@ -10,6 +16,7 @@ export type TerminalLine =
   | { id: string; kind: 'transaction'; hash: string; href: string }
 
 export type CommandContext = {
+  balances?: WalletBalance[]
   networkPassphrase: string | null
   networkUrl: string | null
   pools: DeFiPool[]
@@ -99,6 +106,11 @@ const commands: Record<string, Handler> = {
       err(`Position #${number} was not found. Run: positions`, emit)
       return
     }
+    const matchingPool = ctx.pools.find((p) => p.id === position.poolId)
+    if (matchingPool?.withdrawSupported === false) {
+      err(`Withdrawals are not yet supported for ${matchingPool.protocol} pools.`, emit)
+      return
+    }
 
     log(`  Protocol   ${position.protocol}`, emit)
     log(`  Category   ${position.category}`, emit)
@@ -111,19 +123,47 @@ const commands: Record<string, Handler> = {
     log(`  TX         ${position.hash || 'Unavailable'}`, emit)
   },
 
-  pools: (_, ctx, emit) => {
-    if (ctx.pools.length === 0) {
-      log('No live pools are available from the Terminal8 API.', emit)
+  pools: ([protocolFilter], ctx, emit) => {
+    const normalizedFilter = protocolFilter?.trim().toLowerCase()
+    const validFilters = new Set(['classic', 'aquarius', 'soroswap'])
+    if (normalizedFilter && !validFilters.has(normalizedFilter)) {
+      err('Usage: pools [classic|aquarius|soroswap]', emit)
       return
     }
-    log(`  ${pad('#', 4)}${pad('Pair', 18)}${pad('Protocol', 20)}${pad('APY', 9)}${pad('Deposits', 12)}Pool ID`, emit)
-    log(`  ${'─'.repeat(78)}`, emit)
-    ctx.pools.forEach((pool, index) => {
+
+    const filteredPools = normalizedFilter
+      ? ctx.pools.filter((pool) => {
+          const key = pool.protocolKey ?? pool.protocol.toLowerCase()
+          return key.includes(normalizedFilter)
+        })
+      : ctx.pools
+
+    if (filteredPools.length === 0) {
+      log(
+        normalizedFilter
+          ? `No live ${normalizedFilter} pools are loaded right now.`
+          : 'No live pools are available from the Terminal8 API.',
+        emit,
+      )
+      return
+    }
+
+    log(
+      `  ${pad('#', 4)}${pad('Pair', 16)}${pad('Protocol', 17)}${pad('APY', 9)}${pad('TVL', 11)}${pad('Deposit', 10)}Pool ID`,
+      emit,
+    )
+    log(`  ${'─'.repeat(84)}`, emit)
+    filteredPools.forEach((pool, index) => {
       const pair = pool.secondaryAsset ? `${pool.asset}/${pool.secondaryAsset}` : pool.asset
       const shortId = pool.id.length > 18 ? `${pool.id.slice(0, 9)}…${pool.id.slice(-7)}` : pool.id
-      ok(`  ${pad(String(index + 1), 4)}${pad(pair, 18)}${pad(pool.protocol, 20)}${pad(`${pool.apy.toFixed(2)}%`, 9)}${pad(pool.tvl, 12)}${shortId}`, emit)
+      const apyText = pool.apyAvailable === false ? '--' : `${pool.apy.toFixed(2)}%`
+      const depositState = pool.depositSupported === false ? 'Inspect' : 'Ready'
+      ok(
+        `  ${pad(String(index + 1), 4)}${pad(pair, 16)}${pad(pool.protocol, 17)}${pad(apyText, 9)}${pad(pool.tvl, 11)}${pad(depositState, 10)}${shortId}`,
+        emit,
+      )
     })
-    log('Use: pool <number> for the full ID, or deposit <number> <amount-a> [amount-b].', emit)
+    log('Use: pool <number> for full details & capabilities, or deposit <number> <amount-a> [amount-b].', emit)
   },
 
   pool: ([selector], ctx, emit) => {
@@ -132,19 +172,34 @@ const commands: Record<string, Handler> = {
       err('Pool not found. Run: pools', emit)
       return
     }
-    log(`  Pair       ${pool.asset}${pool.secondaryAsset ? ` / ${pool.secondaryAsset}` : ''}`, emit)
-    log(`  Protocol   ${pool.protocol}`, emit)
-    log(`  Category   ${pool.category}`, emit)
-    log(`  APY        ${pool.apy.toFixed(2)}%`, emit)
-    log(`  Deposits   ${pool.tvl}`, emit)
-    ok(`  Pool ID    ${pool.id}`, emit)
+    const apyText = pool.apyAvailable === false ? 'Unavailable' : `${pool.apy.toFixed(2)}%`
+    const healthText =
+      Number.isFinite(Number(pool.compositeScore)) ? `${Math.round(Number(pool.compositeScore))}/100` : 'Unavailable'
+    const depositStatus = pool.depositSupported === false ? 'Unavailable' : 'Supported'
+    const singleAssetStatus =
+      pool.singleAssetDepositSupported === false ? 'Classic only' : 'Supported'
+    const withdrawStatus =
+      pool.withdrawSupported === false ? 'Classic only' : 'Supported'
+
+    log(`  Pair          ${pool.asset}${pool.secondaryAsset ? ` / ${pool.secondaryAsset}` : ''}`, emit)
+    log(`  Protocol      ${pool.protocol}${pool.poolType ? ` (${pool.poolType})` : ''}`, emit)
+    log(`  APY           ${apyText}`, emit)
+    log(`  TVL           ${pool.tvl}`, emit)
+    log(`  Health        ${healthText}`, emit)
+    log(`  Deposit       ${depositStatus} · Single-asset: ${singleAssetStatus} · Withdraw: ${withdrawStatus}`, emit)
+    ok(`  Pool ID       ${pool.id}`, emit)
   },
 
-  deposit: async ([poolSelector, amountAText, amountBText = '0'], ctx, emit) => {
+  deposit: async ([poolSelector, amountAText, amountBText], ctx, emit) => {
     const amountA = Number(amountAText)
-    const amountB = Number(amountBText)
     const pool = resolvePool(poolSelector, ctx.pools)
-    if (!poolSelector || !amountAText || !(amountA > 0) || !(amountB >= 0)) {
+    const explicitAmountB = amountBText !== undefined ? Number(amountBText) : undefined
+    if (
+      !poolSelector ||
+      !amountAText ||
+      !(amountA > 0) ||
+      (explicitAmountB !== undefined && !(explicitAmountB >= 0))
+    ) {
       err('Usage: deposit <pool-number|pool-id> <amount-a> [amount-b]', emit)
       return
     }
@@ -152,8 +207,8 @@ const commands: Record<string, Handler> = {
       err('Pool not found. Run: pools', emit)
       return
     }
-    if (pool.depositSupported === false || pool.protocolKey === 'aquarius' || pool.protocolKey === 'soroswap') {
-      err(`Direct terminal deposit is currently supported for Stellar Classic pools only (${pool.protocol} is read-only).`, emit)
+    if (pool.depositSupported === false) {
+      err(`Deposit is not supported for this ${pool.protocol} pool on Stellar Testnet.`, emit)
       return
     }
     if (!ctx.publicKey || !ctx.networkPassphrase || ctx.status !== 'CONNECTED') {
@@ -165,24 +220,47 @@ const commands: Record<string, Handler> = {
       return
     }
 
-    log(`Preparing ${pool.asset}${pool.secondaryAsset ? ` / ${pool.secondaryAsset}` : ''} deposit...`, emit)
-    log('Review and approve the transaction in your wallet.', emit)
+    const computedAmountB =
+      explicitAmountB !== undefined
+        ? explicitAmountB
+        : pool.secondaryAsset && pool.reserveA && pool.reserveB
+          ? estimateSecondaryAmount(pool.asset, amountA, pool.secondaryAsset, pool.reserveA, pool.reserveB)
+          : 0
+
+    const isSorobanPool = pool.protocolKey === 'aquarius' || pool.protocolKey === 'soroswap'
+    log(
+      `Preparing ${pool.asset}${pool.secondaryAsset ? ` / ${pool.secondaryAsset}` : ''} deposit (${amountA} ${pool.asset}${
+        pool.secondaryAsset && computedAmountB > 0 ? ` + ~${computedAmountB.toFixed(4)} ${pool.secondaryAsset}` : ''
+      })...`,
+      emit,
+    )
+
+    const stageMessages: Record<TransactionExecutionStage, string> = {
+      authenticating: 'Authenticating wallet session...',
+      building: isSorobanPool ? 'Simulating Soroban transaction...' : 'Building transaction XDR...',
+      signing: 'Review and approve the transaction in your wallet.',
+      submitting: isSorobanPool ? 'Submitting signed envelope to Soroban RPC...' : 'Submitting to Stellar Horizon...',
+      confirming: 'Waiting for Stellar ledger finality...',
+    }
 
     try {
-      const backendAmounts = toBackendDepositAmounts(pool, amountA, amountB)
+      const backendAmounts = isSorobanPool
+        ? toBackendDepositDecimalAmounts(pool, amountA, computedAmountB)
+        : toBackendDepositAmounts(pool, amountA, computedAmountB)
       const result = await executeApiPoolTransaction({
         publicKey: ctx.publicKey,
         signTransactionFn: signWithConnectedWallet,
+        onStageChange: (stage) => log(stageMessages[stage], emit),
         params: {
           poolId: pool.id,
           action: 'DEPOSIT',
           amountA: backendAmounts.amountA,
           amountB: backendAmounts.amountB,
-          shareAmount: 0,
-          slippageBps: 50,
+          slippageBps: isSorobanPool ? 100 : 50,
           userAddress: ctx.publicKey,
         },
       })
+      const realizedShares = Number(result.actualShares)
       ctx.onPositionAdded({
         amount: amountA,
         asset: pool.asset,
@@ -194,8 +272,20 @@ const commands: Record<string, Handler> = {
         apy: pool.apy,
         category: pool.category,
         poolId: pool.id,
+        ...(Number.isFinite(realizedShares) && realizedShares > 0 ? { sharesOwned: realizedShares } : {}),
       })
-      ok('Deposit confirmed and portfolio sync requested.', emit)
+      if (result.status === 'PENDING') {
+        ok('Deposit accepted by Soroban RPC and pending ledger finality.', emit)
+      } else if (result.submissionMethod === 'rpc') {
+        ok(
+          result.actualShares
+            ? `Soroban deposit confirmed on ledger (${result.actualShares} LP shares minted).`
+            : 'Soroban deposit confirmed on Stellar ledger.',
+          emit,
+        )
+      } else {
+        ok('Deposit confirmed and portfolio sync requested.', emit)
+      }
       transaction(result.hash, emit)
     } catch (error) {
       err(error instanceof Error ? error.message : 'Deposit failed.', emit)
@@ -211,6 +301,11 @@ const commands: Record<string, Handler> = {
     const position = ctx.positions[index]
     if (!position) {
       err(`Position #${number} was not found. Run: positions`, emit)
+      return
+    }
+    const matchingPool = ctx.pools.find((p) => p.id === position.poolId)
+    if (matchingPool?.withdrawSupported === false) {
+      err(`Withdrawals are not yet supported for ${matchingPool.protocol} pools.`, emit)
       return
     }
     if (!ctx.publicKey || !ctx.networkUrl || !ctx.networkPassphrase || ctx.status !== 'CONNECTED') {
@@ -243,8 +338,6 @@ const commands: Record<string, Handler> = {
         params: {
           poolId: position.poolId,
           action: 'WITHDRAW',
-          amountA: requestedAmount,
-          amountB: 0,
           shareAmount,
           slippageBps: 50,
           userAddress: ctx.publicKey,
@@ -258,9 +351,51 @@ const commands: Record<string, Handler> = {
     }
   },
 
+  status: async ([txHash], ctx, emit) => {
+    if (!txHash?.trim()) {
+      err('Usage: status <tx-hash>', emit)
+      return
+    }
+    if (!ctx.publicKey || ctx.status !== 'CONNECTED') {
+      err('Wallet not connected. Use the Connect button in the header.', emit)
+      return
+    }
+    log(`Checking ledger status for ${txHash.trim()}...`, emit)
+    try {
+      const res = await getTransactionStatusFromApi(txHash.trim())
+      log(`  Protocol   ${res.protocol}`, emit)
+      log(`  Pool       ${res.poolId}`, emit)
+      log(`  Status     ${res.status.toUpperCase()}`, emit)
+      if (res.actualDepositA || res.actualDepositB) {
+        ok(`  Deposited  A: ${res.actualDepositA ?? '--'} · B: ${res.actualDepositB ?? '--'}`, emit)
+      } else {
+        log(`  Estimated  A: ${res.estimatedDepositA} · B: ${res.estimatedDepositB}`, emit)
+      }
+      if (res.actualShares) {
+        ok(`  LP Shares  ${res.actualShares}`, emit)
+      }
+      if (res.failureReason) {
+        err(`  Reason     ${res.failureReason}`, emit)
+      }
+      transaction(res.hash, emit)
+    } catch (error) {
+      err(error instanceof Error ? error.message : 'Could not fetch transaction status.', emit)
+    }
+  },
+
   balance: (_, ctx, emit) => {
     if (ctx.status !== 'CONNECTED') {
       err('Wallet not connected. Use the Connect button in the header.', emit)
+      return
+    }
+    const tokenBalances = (ctx.balances ?? []).filter((b) => !b.poolId && b.code)
+    if (tokenBalances.length > 0) {
+      tokenBalances.forEach((item) => {
+        const numeric = Number(item.balance)
+        const formatted = Number.isFinite(numeric) ? numeric.toFixed(7) : item.balance
+        const emitFn = item.isNative || item.code.toUpperCase() === 'USDC' ? ok : log
+        emitFn(`  ${pad(item.code, 10)}${formatted}`, emit)
+      })
       return
     }
     log(`  XLM     ${ctx.xlmBalance.toFixed(7)}`, emit)
@@ -298,6 +433,7 @@ const aliases: Record<string, string> = {
   '/pool': 'pool',
   '/deposit': 'deposit',
   '/withdraw': 'withdraw',
+  '/status': 'status',
   '/balance': 'balance',
   '/whoami': 'whoami',
   '/network': 'network',
@@ -306,10 +442,11 @@ const aliases: Record<string, string> = {
 export const availableCommands = [
   'positions',
   'position <number>',
-  'pools',
+  'pools [classic|aquarius|soroswap]',
   'pool <number>',
   'deposit <pool-number|pool-id> <amount-a> [amount-b]',
   'withdraw <position> [amount|--full]',
+  'status <tx-hash>',
   'balance',
   'whoami',
   'network',

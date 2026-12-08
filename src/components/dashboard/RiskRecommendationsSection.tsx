@@ -34,6 +34,17 @@ function healthTone(score: number): string {
   return 'text-red-400'
 }
 
+function protocolBadgeMeta(protocol?: string): { label: string; className: string } {
+  const normalized = String(protocol ?? 'classic').toLowerCase()
+  if (normalized === 'aquarius') {
+    return { label: 'Aquarius', className: 'border-[#06B6D4]/30 bg-[#06B6D4]/10 text-[#22D3EE]' }
+  }
+  if (normalized === 'soroswap') {
+    return { label: 'Soroswap', className: 'border-[#A855F7]/30 bg-[#A855F7]/10 text-[#C084FC]' }
+  }
+  return { label: 'Classic', className: 'border-[#3B82F6]/30 bg-[#3B82F6]/10 text-[#93C5FD]' }
+}
+
 function RecommendedPoolCard({
   item,
   onSelect,
@@ -47,6 +58,7 @@ function RecommendedPoolCard({
   const tvlText = item.tvlUsd !== null && Number.isFinite(item.tvlUsd)
     ? formatUsdCompact(item.tvlUsd)
     : '--'
+  const protocolBadge = protocolBadgeMeta(item.protocol)
 
   return (
     <div className="group flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#101823] p-4 transition hover:border-[#F2C12E]/40 hover:bg-[#131D2B]">
@@ -57,12 +69,12 @@ function RecommendedPoolCard({
               <span className="text-sm font-semibold text-white">
                 {item.assetACode} / {item.assetBCode}
               </span>
-              <span className="rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-[#98A6B7]">
-                Classic
+              <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${protocolBadge.className}`}>
+                {protocolBadge.label}
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-[#718096]">
-              Fee {(item.feeBp / 100).toFixed(2)}% &middot; Deposit supported
+              Fee {(item.feeBp / 100).toFixed(2)}% &middot; {item.depositSupported ? 'Deposit supported' : 'Inspect only'}
             </p>
           </div>
           <span className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold ${levelBadgeStyle(item.poolRiskLevel)}`}>
@@ -154,7 +166,7 @@ export function RiskRecommendationsSection({
             Risk Profile &amp; Personalized Recommendations
           </h2>
           <p className="mt-1 text-xs text-[#98A6B7]">
-            Complete a 4-question assessment to get Classic liquidity pools matched to your risk tolerance.
+            Complete a 4-question assessment to get deposit-ready liquidity pools matched to your risk tolerance.
           </p>
         </div>
 
@@ -379,7 +391,7 @@ export function RiskRecommendationsSection({
             <div className="rounded-xl border border-white/[0.07] bg-[#101722] p-6 text-center">
               <p className="text-sm font-medium text-white">No eligible pools match your current preference</p>
               <p className="mt-1 text-xs text-[#98A6B7]">
-                Only fresh, priced Stellar Classic pools within your {riskLevelLabel(completed.effectiveLevel)} risk tolerance appear here. You can adjust your preference, retake the assessment, or explore all live pools below.
+                Only fresh, priced deposit-supported pools within your {riskLevelLabel(completed.effectiveLevel)} risk tolerance appear here. You can adjust your preference, retake the assessment, or explore all live pools below.
               </p>
             </div>
           )}

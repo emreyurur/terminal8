@@ -106,6 +106,8 @@ export function reasonCodeLabel(code: string): string {
       return 'Matches risk tolerance'
     case 'CLASSIC_DEPOSIT_SUPPORTED':
       return 'Deposit ready'
+    case 'SOROBAN_DEPOSIT_SUPPORTED':
+      return 'Soroban deposit ready'
     case 'HIGH_HEALTH_SCORE':
       return 'High health score'
     case 'POSITIVE_YIELD':
@@ -221,7 +223,8 @@ export async function updateRiskPreferences(input: PatchRiskPreferencesInput): P
 }
 
 /**
- * Authenticated endpoint: fetches paginated Classic deposit-supported pool recommendations.
+ * Authenticated endpoint: fetches paginated deposit-supported pool recommendations
+ * across Classic, Aquarius, and Soroswap.
  */
 export async function fetchRiskRecommendations(
   page = 1,

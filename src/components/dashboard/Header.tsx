@@ -7,23 +7,28 @@ import { useWallet } from '../../context/useWallet'
 import type { WalletErrorType } from '../../context/WalletContext'
 import type { RiskLevel } from '../../types/stellar'
 
+const IS_MAC =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
+const TERMINAL_SHORTCUT = IS_MAC ? '⌘J' : 'Ctrl+J'
+
 function RiskLevelDot({ level }: { level: RiskLevel | null }) {
   const colorClass =
     level === 'LOW'
-      ? 'bg-[#35D49A] shadow-[0_0_8px_rgba(53,212,154,0.85)]'
+      ? 'bg-[#22C55E]'
       : level === 'MEDIUM'
-        ? 'bg-[#F2C12E] shadow-[0_0_8px_rgba(242,193,46,0.85)]'
+        ? 'bg-[#FACC15]'
         : level === 'HIGH'
-          ? 'bg-[#EF4444] shadow-[0_0_8px_rgba(239,68,68,0.85)]'
+          ? 'bg-[#EF4444]'
           : 'bg-[#98A6B7]/70'
 
-  return <span className={`inline-flex size-2 shrink-0 rounded-full transition-colors ${colorClass}`} aria-hidden="true" />
+  return <span className={`inline-flex size-2 shrink-0 rounded-full ${colorClass}`} aria-hidden="true" />
 }
 
 type HeaderProps = {
   activePage: 'landing' | 'home' | 'docs' | 'tester'
   onPageChange: (page: 'landing' | 'home' | 'docs' | 'tester') => void
   onToggleTerminal?: () => void
+  terminalOpen?: boolean
   onOpenNotifications: () => void
   notificationsOpen: boolean
   unreadAlerts?: number
@@ -54,6 +59,7 @@ export function Header({
   activePage,
   onPageChange,
   onToggleTerminal,
+  terminalOpen = false,
   unreadAlerts = 0,
   onOpenNotifications,
   notificationsOpen,
@@ -179,18 +185,11 @@ export function Header({
               onClick={handleWalletClick}
               type="button"
             >
-              <span className="relative flex size-2 shrink-0 items-center justify-center">
-                {connected ? (
-                  <>
-                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-[#16A34A] opacity-50" />
-                    <span className="relative inline-flex size-2 rounded-full bg-[#16A34A]" />
-                  </>
-                ) : (
-                  <span
-                    className={`inline-flex size-2 rounded-full ${status === 'ERROR' ? 'bg-red-400' : 'bg-[#6B7B6B]/40'}`}
-                  />
-                )}
-              </span>
+              <span
+                className={`inline-flex size-2 shrink-0 rounded-full ${
+                  connected ? 'bg-[#22C55E]' : status === 'ERROR' ? 'bg-[#EF4444]' : 'bg-[#6B7B6B]/40'
+                }`}
+              />
               <span className="sm:hidden">
                 {status === 'CONNECTING' ? '...' : connected ? `${publicKey.slice(0, 4)}...` : 'Connect'}
               </span>
@@ -334,9 +333,14 @@ export function Header({
                 </button>
               </li>
             )}
-            <li className="hidden md:block">
+            <li>
               <button
-                className="flex h-10 w-full items-center gap-2 rounded-lg px-4 text-left text-sm font-normal text-[#9CA3AF] transition hover:bg-white/[0.04] hover:text-white md:w-auto"
+                aria-pressed={terminalOpen}
+                className={`flex h-10 w-full items-center gap-2 rounded-lg px-4 text-left text-sm leading-none transition md:w-auto ${
+                  terminalOpen
+                    ? 'bg-[#F2C12E]/10 font-medium text-[#F2C12E]'
+                    : 'font-normal text-[#9CA3AF] hover:bg-white/[0.04] hover:text-white'
+                }`}
                 onClick={() => {
                   onToggleTerminal?.()
                   setMobileMenuOpen(false)
@@ -345,7 +349,7 @@ export function Header({
               >
                 <span>Terminal</span>
                 <kbd className="hidden rounded border border-white/[0.12] bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#9CA3AF] md:inline-block">
-                  Ctrl+J
+                  {TERMINAL_SHORTCUT}
                 </kbd>
               </button>
             </li>

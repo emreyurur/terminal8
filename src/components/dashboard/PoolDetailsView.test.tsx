@@ -69,6 +69,7 @@ function renderView(
     onPositionAdded?: (position: Omit<LocalPosition, 'id'>) => void
     onPositionMetricsRefresh?: () => void
     onPositionRemoved?: (id: string, amount: number) => void
+    poolOverride?: DeFiPool
   } = {},
 ) {
   return render(
@@ -79,7 +80,7 @@ function renderView(
       onPositionAdded={callbacks.onPositionAdded ?? (() => {})}
       onPositionMetricsRefresh={callbacks.onPositionMetricsRefresh}
       onPositionRemoved={callbacks.onPositionRemoved}
-      pool={pool}
+      pool={callbacks.poolOverride ?? pool}
       userPositions={userPositions}
     />,
   )
@@ -168,7 +169,12 @@ describe('PoolDetailsView on-chain vault voting', () => {
   it('refreshes portfolio and pool metrics after a confirmed deposit', async () => {
     const onPositionAdded = vi.fn()
     const onPositionMetricsRefresh = vi.fn()
-    vi.mocked(executeApiPoolTransaction).mockResolvedValue({ hash: 'deposit-hash', status: 'SUCCESS', xdr: 'xdr' })
+    vi.mocked(executeApiPoolTransaction).mockResolvedValue({
+      hash: 'deposit-hash',
+      status: 'SUCCESS',
+      xdr: 'xdr',
+      submissionMethod: 'horizon',
+    })
 
     const view = renderView([], { onPositionAdded, onPositionMetricsRefresh })
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '10' } })
@@ -184,7 +190,12 @@ describe('PoolDetailsView on-chain vault voting', () => {
     const onPositionMetricsRefresh = vi.fn()
     const onPositionRemoved = vi.fn()
     vi.mocked(getOnChainLpShares).mockResolvedValue('10')
-    vi.mocked(executeApiPoolTransaction).mockResolvedValue({ hash: 'withdraw-hash', status: 'SUCCESS', xdr: 'xdr' })
+    vi.mocked(executeApiPoolTransaction).mockResolvedValue({
+      hash: 'withdraw-hash',
+      status: 'SUCCESS',
+      xdr: 'xdr',
+      submissionMethod: 'horizon',
+    })
 
     const view = renderView([activePosition], { onPositionMetricsRefresh, onPositionRemoved })
     fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }))
@@ -194,6 +205,59 @@ describe('PoolDetailsView on-chain vault voting', () => {
     await waitFor(() => expect(onPositionRemoved).toHaveBeenCalledWith(activePosition.id, 5))
     expect(onPositionMetricsRefresh).toHaveBeenCalledTimes(1)
     expect(refreshPoolDashboardMock).toHaveBeenCalledWith(false)
+    view.unmount()
+  })
+
+  it('enables Soroban dual-asset deposits while respecting singleAssetDepositSupported and withdrawSupported flags', async () => {
+    const onPositionAdded = vi.fn()
+    const aquariusPool: DeFiPool = {
+      ...pool,
+      id: 'CD3LFMMLBQ6RBJUD3Z2LFDFE6544WDRMWHEZYPI5YDVESYRSO2TT32BX',
+      protocol: 'Aquarius AMM',
+      protocolKey: 'aquarius',
+      reserveA: 100,
+      reserveB: 200,
+      assetADecimals: 7,
+      assetBDecimals: 7,
+      depositSupported: true,
+      singleAssetDepositSupported: false,
+      withdrawSupported: false,
+    }
+    vi.mocked(executeApiPoolTransaction).mockResolvedValue({
+      hash: 'soroban-hash',
+      status: 'SUCCESS',
+      xdr: 'xdr',
+      submissionMethod: 'rpc',
+      actualDepositA: '10',
+      actualDepositB: '20',
+      actualShares: '14.1421356',
+    })
+
+    const view = renderView([], { onPositionAdded, poolOverride: aquariusPool })
+
+    // Single asset mode should be hidden for Soroban pools
+    expect(screen.queryByRole('tab', { name: 'Single asset' })).not.toBeInTheDocument()
+
+    // Withdraw tab shows unsupported notice instead of broken form
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }))
+    expect(screen.getByText(/Withdrawals not yet enabled for Aquarius AMM/i)).toBeInTheDocument()
+
+    // Back to deposit and execute dual-asset deposit via Soroban RPC
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Deposit' }))
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '10' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Deposit 10 XLM' }))
+
+    await waitFor(() => expect(onPositionAdded).toHaveBeenCalledTimes(1))
+    expect(executeApiPoolTransaction).toHaveBeenCalledWith(expect.objectContaining({
+      params: expect.objectContaining({
+        poolId: aquariusPool.id,
+        action: 'DEPOSIT',
+        amountA: '10',
+        amountB: '20',
+        slippageBps: 100,
+      }),
+    }))
+    expect(screen.getByText('14.1421356')).toBeInTheDocument()
     view.unmount()
   })
 })

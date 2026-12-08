@@ -1,12 +1,14 @@
 export function MetricValueFallback({
   compact = false,
+  label = 'Unavailable',
   loading,
 }: {
   compact?: boolean
+  label?: string
   loading: boolean
 }) {
   if (!loading) {
-    return <span className="text-xs font-medium text-[#718096]">Unavailable</span>
+    return <span className="text-xs font-medium text-[#718096]">{label}</span>
   }
 
   return (

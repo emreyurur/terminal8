@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeFiPool, LocalPosition } from '../../types/stellar'
-import { executeApiPoolTransaction, getOnChainLpShares } from '../../services/terminal8Api'
+import { executeApiPoolTransaction, getOnChainLpShares, getTransactionStatusFromApi } from '../../services/terminal8Api'
 import { availableCommands, runCommand, type CommandContext, type TerminalLine } from './commandRegistry'
 
 vi.mock('../../services/walletSigner', () => ({ signWithConnectedWallet: vi.fn() }))
 vi.mock('../../services/terminal8Api', () => ({
   executeApiPoolTransaction: vi.fn(),
   getOnChainLpShares: vi.fn(),
+  getTransactionStatusFromApi: vi.fn(),
 }))
 
 const position: LocalPosition = {
@@ -67,10 +68,11 @@ describe('terminal command registry', () => {
     expect(availableCommands).toEqual([
       'positions',
       'position <number>',
-      'pools',
+      'pools [classic|aquarius|soroswap]',
       'pool <number>',
       'deposit <pool-number|pool-id> <amount-a> [amount-b]',
       'withdraw <position> [amount|--full]',
+      'status <tx-hash>',
       'balance',
       'whoami',
       'network',
@@ -98,7 +100,12 @@ describe('terminal command registry', () => {
   })
 
   it('executes deposits through the current transaction API', async () => {
-    vi.mocked(executeApiPoolTransaction).mockResolvedValue({ hash: 'deposit-hash', status: 'SUCCESS', xdr: 'xdr' })
+    vi.mocked(executeApiPoolTransaction).mockResolvedValue({
+      hash: 'deposit-hash',
+      status: 'SUCCESS',
+      xdr: 'xdr',
+      submissionMethod: 'horizon',
+    })
 
     const lines = await execute('deposit 1 10 5')
 
@@ -115,6 +122,44 @@ describe('terminal command registry', () => {
     }))
   })
 
+  it('allows terminal deposits into deposit-supported Aquarius and Soroswap pools using decimal strings', async () => {
+    vi.mocked(executeApiPoolTransaction).mockResolvedValue({
+      hash: 'aqua-hash',
+      status: 'SUCCESS',
+      xdr: 'xdr',
+      submissionMethod: 'rpc',
+      actualShares: '16.8706190',
+    })
+
+    const aquaContext: CommandContext = {
+      ...context,
+      pools: [
+        {
+          ...pool,
+          id: 'CD3LFMMLBQ6RBJUD3Z2LFDFE6544WDRMWHEZYPI5YDVESYRSO2TT32BX',
+          protocol: 'Aquarius AMM',
+          protocolKey: 'aquarius',
+          depositSupported: true,
+          withdrawSupported: false,
+        },
+      ],
+    }
+
+    const lines: TerminalLine[] = []
+    await runCommand('deposit 1 4.807143 60', aquaContext, (line) => lines.push(line))
+
+    expect(executeApiPoolTransaction).toHaveBeenCalledWith(expect.objectContaining({
+      params: expect.objectContaining({
+        poolId: 'CD3LFMMLBQ6RBJUD3Z2LFDFE6544WDRMWHEZYPI5YDVESYRSO2TT32BX',
+        action: 'DEPOSIT',
+        amountA: '4.807143',
+        amountB: '60',
+        slippageBps: 100,
+      }),
+    }))
+    expect(lines.some((line) => 'text' in line && line.text.includes('16.8706190 LP shares minted'))).toBe(true)
+  })
+
   it('shows the full pool ID before a user deposits by number', async () => {
     const list = await execute('pools')
     const detail = await execute('pool 1')
@@ -127,12 +172,17 @@ describe('terminal command registry', () => {
 
   it('uses on-chain LP shares for terminal withdrawals', async () => {
     vi.mocked(getOnChainLpShares).mockResolvedValue('40')
-    vi.mocked(executeApiPoolTransaction).mockResolvedValue({ hash: 'withdraw-hash', status: 'SUCCESS', xdr: 'xdr' })
+    vi.mocked(executeApiPoolTransaction).mockResolvedValue({
+      hash: 'withdraw-hash',
+      status: 'SUCCESS',
+      xdr: 'xdr',
+      submissionMethod: 'horizon',
+    })
 
     const lines = await execute('withdraw 1 12.5')
 
     expect(executeApiPoolTransaction).toHaveBeenCalledWith(expect.objectContaining({
-      params: expect.objectContaining({ poolId: 'pool-a', action: 'WITHDRAW', amountA: 12.5, shareAmount: 20 }),
+      params: expect.objectContaining({ poolId: 'pool-a', action: 'WITHDRAW', shareAmount: 20 }),
     }))
     expect(context.onWithdrawn).toHaveBeenCalledWith('position-a', 12.5)
     expect(lines).toContainEqual(expect.objectContaining({
@@ -140,5 +190,68 @@ describe('terminal command registry', () => {
       hash: 'withdraw-hash',
       href: 'https://stellar.expert/explorer/testnet/tx/withdraw-hash',
     }))
+  })
+
+  it('auto-estimates secondary asset amount when omitted on deposit and supports status/protocol filter commands', async () => {
+    vi.mocked(executeApiPoolTransaction).mockResolvedValue({
+      hash: 'auto-deposit-hash',
+      status: 'SUCCESS',
+      xdr: 'xdr',
+      submissionMethod: 'rpc',
+      actualShares: '14.14',
+    })
+    vi.mocked(getTransactionStatusFromApi).mockResolvedValue({
+      hash: 'a'.repeat(64),
+      status: 'success',
+      protocol: 'aquarius',
+      poolId: 'aqua-1',
+      sourcePoolId: 'aqua-1',
+      actualDepositA: '10',
+      actualDepositB: '20',
+      actualShares: '14.14',
+      estimatedDepositA: '10',
+      estimatedDepositB: '20',
+      estimatedShares: '14.14',
+      failureReason: null,
+      updatedAt: '2026-12-08T12:00:00.000Z',
+    })
+
+    const multiCtx: CommandContext = {
+      ...context,
+      pools: [
+        {
+          ...pool,
+          id: 'aqua-1',
+          protocol: 'Aquarius AMM',
+          protocolKey: 'aquarius',
+          reserveA: 100,
+          reserveB: 200,
+          depositSupported: true,
+          singleAssetDepositSupported: false,
+          withdrawSupported: false,
+        },
+      ],
+    }
+
+    const filterLines: TerminalLine[] = []
+    await runCommand('pools aquarius', multiCtx, (line) => filterLines.push(line))
+    const filterText = filterLines.flatMap((line) => ('text' in line ? [line.text] : [])).join('\n')
+    expect(filterText).toContain('Aquarius AMM')
+
+    const depositLines: TerminalLine[] = []
+    await runCommand('deposit 1 10', multiCtx, (line) => depositLines.push(line))
+    expect(executeApiPoolTransaction).toHaveBeenCalledWith(expect.objectContaining({
+      params: expect.objectContaining({
+        poolId: 'aqua-1',
+        amountA: '10',
+        amountB: '20',
+      }),
+    }))
+
+    const statusLines: TerminalLine[] = []
+    await runCommand(`status ${'a'.repeat(64)}`, multiCtx, (line) => statusLines.push(line))
+    const statusText = statusLines.flatMap((line) => ('text' in line ? [line.text] : [])).join('\n')
+    expect(statusText).toContain('SUCCESS')
+    expect(statusText).toContain('14.14')
   })
 })

@@ -178,7 +178,7 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
               Live pools across Stellar Classic, Aquarius, and Soroswap with server-side filtering by protocol, asset, TVL, APY, and health score plus min-to-max and max-to-min sorting.
             </InfoBlock>
             <InfoBlock title="Risk profile & recommendations">
-              Complete the 4-question assessment to generate a server-scored risk level (LOW, MEDIUM, HIGH), tighten preferences anytime, and jump straight into matched Classic pools.
+              Complete the 4-question assessment to generate a server-scored risk level (LOW, MEDIUM, HIGH), tighten preferences anytime, and jump straight into deposit-ready Classic, Aquarius, and Soroswap pools.
             </InfoBlock>
             <InfoBlock title="My Positions">
               Active positions show API-reported supplied value, APY and earned interest. Manage opens the
@@ -210,10 +210,16 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
               Scores questionnaire answers server-side and stores the user&apos;s risk profile, with preference tightening via PATCH /me/preferences and recommendations via GET /me/recommendations.
             </FlowRow>
             <FlowRow endpoint="POST /api/v1/transactions/build" title="Both assets">
-              Builds deposit and withdrawal transactions when the wallet supplies the pool assets directly.
+              Builds unsigned deposit XDRs for Classic, Aquarius, and Soroswap pools (and Classic withdrawals), returning Soroban simulation previews and preparation metadata when targeting RPC.
+            </FlowRow>
+            <FlowRow endpoint="POST /api/v1/transactions/submit" title="Guarded Soroban submit">
+              Verifies wallet ownership, expiration, and envelope integrity against the prepared transaction before forwarding signed Aquarius or Soroswap deposits to Soroban RPC.
+            </FlowRow>
+            <FlowRow endpoint="GET /api/v1/transactions/:hash/status" title="Ledger finality status">
+              Polls Soroban RPC for ledger finality and returns on-chain verified deposited amounts and minted LP shares.
             </FlowRow>
             <FlowRow endpoint="POST /api/v1/transactions/single-asset-deposit" title="Single asset">
-              Builds the atomic plan used to prepare the required pair from one selected asset and deposit it.
+              Builds the atomic plan used to prepare the required pair from one selected asset and deposit it (Classic pools).
             </FlowRow>
             <FlowRow endpoint="POST /api/v1/portfolio/sync" title="Portfolio sync">
               Validates the confirmed on-chain transaction hash and synchronizes the position in the portfolio view.
@@ -309,7 +315,7 @@ export function DocsPage({ onOpenDashboard }: { onOpenDashboard: () => void }) {
                 <tr><th className="px-5 py-3 font-medium">Service</th><th className="px-5 py-3 font-medium">Testnet address</th><th className="px-5 py-3 font-medium">Purpose</th></tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06] bg-[#0C1118] text-xs">
-                <AddressRow address="CAG5LRYQ5JVEUI5TEID72EYOVX44TTUJT5BQR2J6J77FH65PCCFAJDDH" name="Soroswap router" purpose="Liquidity operations" />
+                <AddressRow address="CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD" name="Soroswap router" purpose="Testnet liquidity operations" />
                 <AddressRow address="CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" name="XLM SAC" purpose="Native asset contract" />
                 <AddressRow address="CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU" name="USDC SAC" purpose="USDC asset contract" />
               </tbody>

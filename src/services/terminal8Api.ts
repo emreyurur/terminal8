@@ -87,11 +87,75 @@ export interface AuthVerifyResponse {
   accessToken: string
 }
 
+export type TransactionSubmissionMethod = 'horizon' | 'rpc'
+export type PreparedTransactionLifecycleStatus = 'pending' | 'success' | 'failed'
+export type TransactionExecutionStage = 'authenticating' | 'building' | 'signing' | 'submitting' | 'confirming'
+
+export interface ApiErrorPayload {
+  statusCode?: number
+  message?: string | string[]
+  code?: string
+  retryable?: boolean
+  hash?: string
+  preparationId?: string
+}
+
+export class Terminal8ApiError extends Error {
+  readonly statusCode: number
+  readonly code?: string
+  readonly retryable?: boolean
+  readonly hash?: string
+  readonly preparationId?: string
+
+  constructor(message: string, statusCode: number, payload: ApiErrorPayload = {}) {
+    super(message)
+    this.name = 'Terminal8ApiError'
+    this.statusCode = statusCode
+    this.code = payload.code
+    this.retryable = payload.retryable
+    this.hash = payload.hash
+    this.preparationId = payload.preparationId
+  }
+}
+
+async function parseApiError(res: Response, fallbackPrefix: string): Promise<Terminal8ApiError> {
+  const rawText = await res.text()
+  let payload: ApiErrorPayload = {}
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText) as ApiErrorPayload
+      if (parsed && typeof parsed === 'object') {
+        payload = parsed
+      }
+    } catch {
+      // non-JSON response
+    }
+  }
+
+  const extractedMessage = Array.isArray(payload.message)
+    ? payload.message.join(', ')
+    : typeof payload.message === 'string' && payload.message.trim()
+      ? payload.message.trim()
+      : rawText.trim()
+
+  const finalMessage = extractedMessage
+    ? `${fallbackPrefix} (${res.status}): ${extractedMessage}`
+    : `${fallbackPrefix} (${res.status})`
+
+  return new Terminal8ApiError(finalMessage, res.status, payload)
+}
+
+function isUnauthorizedError(err: unknown): boolean {
+  if (err instanceof Terminal8ApiError) return err.statusCode === 401
+  if (err instanceof Error) return err.message.includes('(401)') || err.message.includes('Unauthorized')
+  return false
+}
+
 export interface BuildTransactionParams {
   poolId: string
   action: 'DEPOSIT' | 'WITHDRAW'
-  amountA?: number
-  amountB?: number
+  amountA?: number | string
+  amountB?: number | string
   shareAmount?: number
   slippageBps?: number
   userAddress?: string
@@ -101,7 +165,59 @@ export interface BuildTransactionParams {
 export interface BuildTransactionResponse {
   xdr: string
   networkPassphrase: string
+  submissionMethod?: TransactionSubmissionMethod
+  preparationId?: string
+  expiresAt?: string
+  estimatedDepositA?: string
+  estimatedDepositB?: string
+  estimatedShares?: string
+  minShares?: string
+  resourceFee?: string
   [key: string]: unknown
+}
+
+export interface SubmitTransactionParams {
+  preparationId: string
+  signedXdr: string
+}
+
+export interface SubmitTransactionResponse {
+  preparationId: string
+  hash: string
+  status: PreparedTransactionLifecycleStatus
+}
+
+export interface TransactionStatusResponse {
+  hash: string
+  status: PreparedTransactionLifecycleStatus
+  protocol: string
+  poolId: string
+  sourcePoolId: string
+  actualDepositA: string | null
+  actualDepositB: string | null
+  actualShares: string | null
+  estimatedDepositA: string
+  estimatedDepositB: string
+  estimatedShares: string
+  failureReason: string | null
+  retryable?: boolean
+  updatedAt: string
+}
+
+export interface ExecuteApiPoolTransactionResult {
+  hash: string
+  status: 'SUCCESS' | 'PENDING'
+  xdr: string
+  submissionMethod: TransactionSubmissionMethod
+  preparationId?: string
+  estimatedDepositA?: string
+  estimatedDepositB?: string
+  estimatedShares?: string
+  actualDepositA?: string | null
+  actualDepositB?: string | null
+  actualShares?: string | null
+  minShares?: string
+  resourceFee?: string
 }
 
 export interface HorizonSubmitResponse {
@@ -172,22 +288,48 @@ export async function signToString(
 type BuildTransactionDto = {
   poolId: string
   action: 'DEPOSIT' | 'WITHDRAW'
-  amountA: number
-  amountB: number
-  shareAmount: number
+  amountA?: number | string
+  amountB?: number | string
+  shareAmount?: number
   slippageBps?: number
+}
+
+function normalizePositiveAmount(value: number | string | undefined): number | string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed ? trimmed : undefined
+  }
+  if (!Number.isFinite(value) || value <= 0) return undefined
+  const asString = String(value)
+  // Avoid scientific notation (e.g. 1e-7), which backend decimal validation rejects.
+  if (asString.includes('e') || asString.includes('E')) {
+    return value.toFixed(7).replace(/\.?0+$/, '')
+  }
+  return value
 }
 
 function toBuildTransactionDto(params: BuildTransactionParams): BuildTransactionDto {
   const deposit = params.action === 'DEPOSIT'
-  return {
+  const dto: BuildTransactionDto = {
     poolId: params.poolId,
     action: params.action,
-    amountA: deposit ? Number(params.amountA ?? 0) : 0,
-    amountB: deposit ? Number(params.amountB ?? 0) : 0,
-    shareAmount: deposit ? 0 : Number(params.shareAmount ?? 0),
-    ...(params.slippageBps === undefined ? {} : { slippageBps: Number(params.slippageBps) }),
   }
+
+  if (deposit) {
+    const amountA = normalizePositiveAmount(params.amountA)
+    const amountB = normalizePositiveAmount(params.amountB)
+    if (amountA !== undefined) dto.amountA = amountA
+    if (amountB !== undefined) dto.amountB = amountB
+  } else {
+    dto.shareAmount = Number(params.shareAmount ?? 0)
+  }
+
+  if (params.slippageBps !== undefined && Number.isFinite(Number(params.slippageBps))) {
+    dto.slippageBps = Math.round(Number(params.slippageBps))
+  }
+
+  return dto
 }
 
 async function normalizeSignedXdr(
@@ -212,6 +354,7 @@ export async function loginWithFreighterFlow(
     signTransactionFn,
     challenge.transaction,
     challenge.networkPassphrase,
+    publicKey,
   )
   const token = await verifyAuthChallenge(signedXdr, publicKey)
   return token
@@ -240,7 +383,7 @@ export async function getPortfolioFromApi(publicKey: string, token?: string | nu
 }
 
 /**
- * 4. Build deposit / withdraw XDR transaction
+ * 4. Build deposit / withdraw XDR transaction (Classic Horizon or Soroban RPC)
  */
 export async function buildTransactionFromApi(
   params: BuildTransactionParams,
@@ -259,40 +402,196 @@ export async function buildTransactionFromApi(
     body: JSON.stringify(toBuildTransactionDto(params)),
   })
   if (!res.ok) {
-    const errorText = await res.text()
-    throw new Error(`Failed to build transaction (${res.status}): ${errorText}`)
+    throw await parseApiError(res, 'Failed to build transaction')
   }
   return res.json()
 }
 
 /**
+ * 4b. Verify and submit a client-signed Soroban transaction via backend guard
+ */
+export async function submitPreparedTransactionToApi(
+  params: SubmitTransactionParams,
+  token?: string | null,
+): Promise<SubmitTransactionResponse> {
+  const jwt = token ?? getStoredJwtToken()
+  if (!jwt) {
+    throw new Error('JWT Token not found. Please login first.')
+  }
+  const res = await fetch(`${API_BASE}api/v1/transactions/submit`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${jwt}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      preparationId: params.preparationId,
+      signedXdr: params.signedXdr,
+    }),
+  })
+  if (!res.ok) {
+    throw await parseApiError(res, 'Failed to submit Soroban transaction')
+  }
+  return res.json() as Promise<SubmitTransactionResponse>
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
+/**
+ * Submits a signed Soroban XDR and retries idempotently on 503 RPC_SUBMISSION_RETRY
+ * using the exact same signed envelope before the preparation expires.
+ */
+export async function submitPreparedTransactionWithRetry(
+  params: SubmitTransactionParams,
+  options: {
+    token?: string | null
+    expiresAt?: string
+    maxAttempts?: number
+    retryDelayMs?: number
+  } = {},
+): Promise<SubmitTransactionResponse> {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 3)
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 1_200)
+  const expiryMs = options.expiresAt ? Date.parse(options.expiresAt) : Number.NaN
+
+  let lastError: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await submitPreparedTransactionToApi(params, options.token)
+    } catch (err) {
+      lastError = err
+      const isRetryable =
+        err instanceof Terminal8ApiError &&
+        (err.retryable === true || err.code === 'RPC_SUBMISSION_RETRY' || err.statusCode === 503)
+
+      const expired = Number.isFinite(expiryMs) && Date.now() >= expiryMs
+      if (!isRetryable || expired || attempt >= maxAttempts) {
+        throw err
+      }
+      await delayMs(retryDelayMs * attempt)
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Failed to submit Soroban transaction')
+}
+
+/**
+ * 4c. Query ledger-verified status and realized amounts for a Soroban transaction
+ */
+export async function getTransactionStatusFromApi(
+  hash: string,
+  token?: string | null,
+): Promise<TransactionStatusResponse> {
+  const jwt = token ?? getStoredJwtToken()
+  if (!jwt) {
+    throw new Error('JWT Token not found. Please login first.')
+  }
+  const res = await fetch(`${API_BASE}api/v1/transactions/${encodeURIComponent(hash)}/status`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${jwt}`,
+      Accept: 'application/json',
+    },
+  })
+  if (!res.ok) {
+    throw await parseApiError(res, 'Failed to fetch transaction status')
+  }
+  return res.json() as Promise<TransactionStatusResponse>
+}
+
+/**
+ * Polls GET /api/v1/transactions/:hash/status until ledger finality ('success' or 'failed')
+ * or until maxAttempts is reached.
+ */
+export async function waitForTransactionFinality(
+  hash: string,
+  options: {
+    token?: string | null
+    pollIntervalMs?: number
+    maxAttempts?: number
+    onPoll?: (status: TransactionStatusResponse) => void
+  } = {},
+): Promise<TransactionStatusResponse> {
+  const pollIntervalMs = Math.max(0, options.pollIntervalMs ?? 1_500)
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 30)
+
+  let lastStatus: TransactionStatusResponse | null = null
+  let lastError: unknown = null
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const status = await getTransactionStatusFromApi(hash, options.token)
+      lastStatus = status
+      options.onPoll?.(status)
+
+      if (status.status === 'success' || status.status === 'failed') {
+        return status
+      }
+    } catch (err) {
+      lastError = err
+      // Fail immediately on non-transient client/auth errors
+      if (err instanceof Terminal8ApiError && err.statusCode >= 400 && err.statusCode < 500 && err.statusCode !== 429) {
+        throw err
+      }
+    }
+
+    if (attempt < maxAttempts && pollIntervalMs > 0) {
+      await delayMs(pollIntervalMs)
+    }
+  }
+
+  if (lastStatus) {
+    return lastStatus
+  }
+  throw lastError instanceof Error ? lastError : new Error('Timed out while checking transaction status.')
+}
+
+/**
  * Complete flow for interacting with /api/v1/transactions/build for DEPOSIT & WITHDRAW.
+ * Supports both Classic (Horizon submit + portfolio sync) and Soroban (Aquarius/Soroswap
+ * backend /submit + /:hash/status ledger finality polling).
  * Automatically handles JWT auth challenge if token is missing or expired (401).
  */
 export async function executeApiPoolTransaction({
   publicKey,
   signTransactionFn,
   params,
+  onStageChange,
+  pollIntervalMs,
+  maxPollAttempts,
+  submitRetryDelayMs,
 }: {
   publicKey: string
   signTransactionFn: FreighterSignFn
   params: BuildTransactionParams
-}): Promise<{ hash: string; status: string; xdr: string }> {
+  onStageChange?: (stage: TransactionExecutionStage) => void
+  pollIntervalMs?: number
+  maxPollAttempts?: number
+  submitRetryDelayMs?: number
+}): Promise<ExecuteApiPoolTransactionResult> {
   let jwt = getStoredJwtToken(publicKey)
 
   // If no token, authenticate via challenge -> sign -> verify
   if (!jwt) {
+    onStageChange?.('authenticating')
     jwt = await loginWithFreighterFlow(publicKey, signTransactionFn)
   }
 
+  onStageChange?.('building')
   let buildRes: BuildTransactionResponse
   try {
     buildRes = await buildTransactionFromApi(params, jwt)
   } catch (err: unknown) {
     // If 401 Unauthorized or token expired, re-login once and retry
-    if (err instanceof Error && (err.message.includes('401') || err.message.includes('Unauthorized'))) {
+    if (isUnauthorizedError(err)) {
       clearStoredJwtToken()
+      onStageChange?.('authenticating')
       jwt = await loginWithFreighterFlow(publicKey, signTransactionFn)
+      onStageChange?.('building')
       buildRes = await buildTransactionFromApi(params, jwt)
     } else {
       throw err
@@ -305,7 +604,67 @@ export async function executeApiPoolTransaction({
 
   let networkPassphrase = buildRes.networkPassphrase || TESTNET_NETWORK_PASSPHRASE
   assertTestnetPassphrase(networkPassphrase)
+  onStageChange?.('signing')
   let signedXdr = await normalizeSignedXdr(signTransactionFn, buildRes.xdr, networkPassphrase, publicKey)
+
+  // Soroban RPC path (Aquarius & Soroswap deposits)
+  if (buildRes.submissionMethod === 'rpc') {
+    if (!buildRes.preparationId) {
+      throw new Error('Soroban transaction build response is missing preparationId.')
+    }
+
+    onStageChange?.('submitting')
+    let submitRes: SubmitTransactionResponse
+    try {
+      submitRes = await submitPreparedTransactionWithRetry(
+        { preparationId: buildRes.preparationId, signedXdr },
+        { token: jwt, expiresAt: buildRes.expiresAt, retryDelayMs: submitRetryDelayMs },
+      )
+    } catch (err) {
+      if (isUnauthorizedError(err)) {
+        clearStoredJwtToken()
+        onStageChange?.('authenticating')
+        jwt = await loginWithFreighterFlow(publicKey, signTransactionFn)
+        onStageChange?.('submitting')
+        submitRes = await submitPreparedTransactionWithRetry(
+          { preparationId: buildRes.preparationId, signedXdr },
+          { token: jwt, expiresAt: buildRes.expiresAt, retryDelayMs: submitRetryDelayMs },
+        )
+      } else {
+        throw err
+      }
+    }
+
+    onStageChange?.('confirming')
+    const finalStatus = await waitForTransactionFinality(submitRes.hash, {
+      token: jwt,
+      pollIntervalMs,
+      maxAttempts: maxPollAttempts,
+    })
+
+    if (finalStatus.status === 'failed') {
+      throw new Error(finalStatus.failureReason || 'Transaction failed on Stellar ledger.')
+    }
+
+    return {
+      hash: finalStatus.hash || submitRes.hash,
+      status: finalStatus.status === 'success' ? 'SUCCESS' : 'PENDING',
+      xdr: buildRes.xdr,
+      submissionMethod: 'rpc',
+      preparationId: buildRes.preparationId,
+      estimatedDepositA: finalStatus.estimatedDepositA ?? buildRes.estimatedDepositA,
+      estimatedDepositB: finalStatus.estimatedDepositB ?? buildRes.estimatedDepositB,
+      estimatedShares: finalStatus.estimatedShares ?? buildRes.estimatedShares,
+      actualDepositA: finalStatus.actualDepositA,
+      actualDepositB: finalStatus.actualDepositB,
+      actualShares: finalStatus.actualShares,
+      minShares: buildRes.minShares,
+      resourceFee: buildRes.resourceFee,
+    }
+  }
+
+  // Classic Horizon path
+  onStageChange?.('submitting')
   let submitRes: HorizonSubmitResponse | undefined
 
   try {
@@ -314,11 +673,15 @@ export async function executeApiPoolTransaction({
     const errStr = err instanceof Error ? err.message : String(err)
     if (errStr.includes('tx_bad_auth') || errStr.includes('bad_auth') || errStr.includes('401')) {
       clearStoredJwtToken()
+      onStageChange?.('authenticating')
       jwt = await loginWithFreighterFlow(publicKey, signTransactionFn)
+      onStageChange?.('building')
       buildRes = await buildTransactionFromApi(params, jwt)
       networkPassphrase = buildRes.networkPassphrase || TESTNET_NETWORK_PASSPHRASE
       assertTestnetPassphrase(networkPassphrase)
+      onStageChange?.('signing')
       signedXdr = await normalizeSignedXdr(signTransactionFn, buildRes.xdr, networkPassphrase, publicKey)
+      onStageChange?.('submitting')
       submitRes = await submitToHorizon(signedXdr)
     } else {
       throw err
@@ -330,7 +693,7 @@ export async function executeApiPoolTransaction({
     throw new Error('Horizon confirmed the request without returning a transaction hash.')
   }
 
-  // Trigger non-blocking portfolio sync so dashboard reflects new position immediately
+  // Trigger non-blocking portfolio sync so dashboard reflects new Classic position immediately
   try {
     await fetch(
       `${API_BASE}api/v1/portfolio/sync`,
@@ -354,6 +717,7 @@ export async function executeApiPoolTransaction({
     hash: transactionHash,
     status: 'SUCCESS',
     xdr: buildRes.xdr,
+    submissionMethod: 'horizon',
   }
 }
 
@@ -405,11 +769,14 @@ export async function syncPortfolioToApi(
 
 // ─── Pool Risk & On-Chain Trust Score API ──────────────────────────────────────
 
+export type VolatilityDataStatus = 'measured' | 'insufficient_history'
+
 export interface PoolRiskResponse {
   poolId: string
   trustScore: number
   tvlScore: number
   volatilityScore: number
+  volatilityDataStatus?: VolatilityDataStatus
   apyScore: number
   compositeScore: number
   riskLevel: 'HIGH' | 'MEDIUM' | 'LOW'
@@ -439,11 +806,17 @@ export function parsePoolRiskResponse(payload: unknown): PoolRiskResponse {
     ? undefined
     : parseRiskNumber(data.estimatedApy, 'estimatedApy', Number.MAX_SAFE_INTEGER)
 
+  const volatilityDataStatus =
+    data.volatilityDataStatus === 'measured' || data.volatilityDataStatus === 'insufficient_history'
+      ? data.volatilityDataStatus
+      : undefined
+
   return {
     poolId: String(data.poolId ?? ''),
     trustScore: parseRiskNumber(data.trustScore, 'trustScore'),
     tvlScore: parseRiskNumber(data.tvlScore, 'tvlScore'),
     volatilityScore: parseRiskNumber(data.volatilityScore, 'volatilityScore'),
+    ...(volatilityDataStatus ? { volatilityDataStatus } : {}),
     apyScore: parseRiskNumber(data.apyScore, 'apyScore'),
     compositeScore: parseRiskNumber(data.compositeScore, 'compositeScore'),
     riskLevel: riskLevel as PoolRiskResponse['riskLevel'],
@@ -565,7 +938,10 @@ export async function fetchLendingDashboard(publicKey: string): Promise<LendingD
   const res = await fetch(`${API_BASE}api/v1/portfolio/lending-dashboard/${encodeURIComponent(publicKey)}`, {
     headers,
   })
-  if (!res.ok) throw new Error(`Failed to fetch lending dashboard (${res.status})`)
+  if (res.status === 401 && jwt && getStoredJwtToken(publicKey) === jwt) {
+    clearStoredJwtToken()
+  }
+  if (!res.ok) throw await parseApiError(res, 'Failed to fetch lending dashboard')
   return res.json()
 }
 
@@ -577,7 +953,10 @@ export async function fetchUserPortfolio(publicKey: string): Promise<PortfolioPo
   const res = await fetch(`${API_BASE}api/v1/portfolio/${encodeURIComponent(publicKey)}`, {
     headers,
   })
-  if (!res.ok) throw new Error(`Failed to fetch user portfolio (${res.status})`)
+  if (res.status === 401 && jwt && getStoredJwtToken(publicKey) === jwt) {
+    clearStoredJwtToken()
+  }
+  if (!res.ok) throw await parseApiError(res, 'Failed to fetch user portfolio')
   return res.json()
 }
 
@@ -710,6 +1089,9 @@ export interface ApiPoolResponse {
   observationWindowSeconds?: number
   lastSyncedAt: string
   isActive: boolean
+  depositSupported?: boolean
+  singleAssetDepositSupported?: boolean
+  withdrawSupported?: boolean
 }
 
 export interface PaginatedPoolsResponse {

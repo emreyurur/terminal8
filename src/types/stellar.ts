@@ -97,6 +97,7 @@ export type DeFiPool = {
   protocol: string
   protocolKey?: PoolProtocol
   network?: string
+  poolType?: string
   sourcePoolId?: string
   category: 'Lending' | 'AMM LP' | 'AMM Rewards'
   asset: string
@@ -105,6 +106,8 @@ export type DeFiPool = {
   assetBIssuer?: string | null
   assetAContractId?: string | null
   assetBContractId?: string | null
+  assetADecimals?: number
+  assetBDecimals?: number
   /** True when UI display order swaps backend assetA/assetB (so deposit amounts are re-aligned before sending). */
   assetsSwapped?: boolean
   apy: number
@@ -127,6 +130,8 @@ export type DeFiPool = {
   metricsObservedAt?: string | null
   lastSyncedAt?: string
   depositSupported?: boolean
+  singleAssetDepositSupported?: boolean
+  withdrawSupported?: boolean
   apyAvailable?: boolean
   depositsAvailable?: boolean
   riskDataAvailable?: boolean
